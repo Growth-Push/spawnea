@@ -174,6 +174,7 @@ interface SidebarProps {
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
   onOpenDashboard?: () => void;
+  onOpenUsageModal?: () => void;
   /** When true, suspends auto-acknowledging attention alerts (e.g. when hidden by dashboard). */
   isSuspended?: boolean;
   /** Sessions whose status is being re-inspected longer than the visibility threshold. */
@@ -479,6 +480,7 @@ export function Sidebar({
   isCollapsed: externalIsCollapsed,
   onToggleCollapse,
   onOpenDashboard,
+  onOpenUsageModal,
   isSuspended = false,
   refreshingSessionIds,
 }: SidebarProps): React.JSX.Element {
@@ -2427,6 +2429,19 @@ export function Sidebar({
                     </div>
                   </div>
                 </div>
+
+                {onOpenUsageModal && (
+                  <button
+                    type="button"
+                    data-testid="sidebar-usage-button"
+                    onClick={onOpenUsageModal}
+                    title="Subscription Usage & Quotas"
+                    className="flex items-center gap-1 py-0.5 px-1.5 rounded hover:bg-[#21262d] text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
+                  >
+                    <Gauge className="w-3.5 h-3.5 text-zinc-500" />
+                    <span className="text-[11px] font-medium">Usage</span>
+                  </button>
+                )}
               </div>
 
               {/* Catalog Status / Config File Info & Collapse Button */}
@@ -2479,6 +2494,17 @@ export function Sidebar({
             <div className="relative group cursor-pointer" title={`${agents.length} Harnesses`}>
               <Bot className="w-3.5 h-3.5 hover:text-zinc-300 transition-colors" />
             </div>
+            {onOpenUsageModal && (
+              <button
+                type="button"
+                data-testid="sidebar-usage-button-collapsed"
+                onClick={onOpenUsageModal}
+                title="Subscription Usage & Quotas"
+                className="p-1 hover:bg-[#21262d] rounded text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
+              >
+                <Gauge className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             <div className="w-full h-px bg-[#30363d]/60 my-0.5" />
 

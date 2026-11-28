@@ -18,6 +18,8 @@ import type {
   StateFeedbackReport,
   StateFeedbackResult,
   ControlFinalizationRequest,
+  SubscriptionUsageProviderId,
+  SubscriptionProviderUsageResult,
 } from './index.js';
 import type { GitHubLinkStatuses } from './github-links.js';
 
@@ -309,4 +311,11 @@ export interface IpcChannels {
   'session:artifactCreated': (callback: (sessionId: string, artifact: Artifact) => void) => () => void;
   'session:getStateSnapshot': (sessionId: string) => Promise<StateFeedbackSnapshot>;
   'session:submitStateFeedback': (report: StateFeedbackReport) => Promise<StateFeedbackResult>;
+
+  // Subscription Usage
+  'usage:listProviders': () => Promise<SubscriptionUsageProviderId[]>;
+  'usage:getProvider': (
+    provider: SubscriptionUsageProviderId,
+    options?: { forceRefresh?: boolean }
+  ) => Promise<SubscriptionProviderUsageResult>;
 }
