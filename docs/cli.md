@@ -54,6 +54,7 @@ Options:
 - `--parent <id>`: Parent session ID (defaults to `$SPAWNEA_SESSION_ID` if set)
 - `--task "<description>"`: Subtask description (required)
 - `--agent <id>`: Harness identifier (defaults to parent's harness)
+- `--model <id>`: Exact model ID for the child's harness (omit for the harness default). Passed as the harness's model flag (`-m` for codex and hermes, `--model` for claude and agy). Hermes accepts `<provider>:<model>`, e.g. `openai-codex:gpt-6.2-sol` or `vertex:google/gemini-4-hydrogen`.
 - `--workspace <type>`: `same-project` (shared directory) or `new-worktree` (isolated git worktree)
 - `--branch <branch>`: Explicit base branch on origin; requires `--workspace new-worktree` and overrides the project's configured base branch.
 - `--name <title>`: Display title for the child session
@@ -61,6 +62,9 @@ Options:
 ```bash
 # Create a child reviewer in the same working directory:
 spawnea child create --parent root-1 --task "Review changes" --agent codex --workspace same-project
+
+# Create a Hermes child on a specific provider and model:
+spawnea child create --parent root-1 --task "Judge PR" --agent hermes-child --model vertex:google/gemini-4-neon
 
 # Create a child in a new worktree:
 spawnea child create --parent root-1 --task "Investigate bug" --workspace new-worktree
