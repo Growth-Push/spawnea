@@ -7,7 +7,6 @@ import { AlertCircle, Gauge, Loader2, RefreshCw, X } from 'lucide-react';
 
 interface SubscriptionUsageModalProps {
   isOpen: boolean;
-  uiZoom?: number;
   onClose: () => void;
 }
 
@@ -17,12 +16,12 @@ interface ProviderEntryState {
   result?: SubscriptionProviderUsageResult;
 }
 
-function formatCheckedAt(iso: string): string {
+function formatCheckedAt(iso: string, nowMs: number): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   const pad = (n: number) => String(n).padStart(2, '0');
   const localStr = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+  const diffSec = Math.max(0, Math.floor((nowMs - date.getTime()) / 1000));
   if (diffSec < 5) return `${localStr} (just now)`;
   if (diffSec < 60) return `${localStr} (${diffSec}s ago)`;
   const mins = Math.floor(diffSec / 60);
@@ -37,7 +36,6 @@ function remainingColorClass(remainingPercent: number): string {
 
 export function SubscriptionUsageModal({
   isOpen,
-  uiZoom = 1,
   onClose,
 }: SubscriptionUsageModalProps): React.JSX.Element | null {
   const [entries, setEntries] = useState<ProviderEntryState[]>([]);
@@ -45,7 +43,7 @@ export function SubscriptionUsageModal({
   const [listError, setListError] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const loadUsage = useCallback(async (forceRefresh: boolean) => {
@@ -116,11 +114,7 @@ export function SubscriptionUsageModal({
     if (!isOpen) return;
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    if (refreshButtonRef.current && !refreshButtonRef.current.disabled) {
-      refreshButtonRef.current.focus();
-    } else {
-      dialogRef.current?.focus();
-    }
+    closeButtonRef.current?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -165,6 +159,14 @@ export function SubscriptionUsageModal({
     };
   }, [isOpen, onClose]);
 
+  const [nowMs, setNowMs] = useState(Date.now);
+  useEffect(() => {
+    if (!isOpen) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [isOpen]);
+
   const anyLoading = isListingProviders || entries.some((entry) => entry.loading);
 
   const lastCheckedSummary = useMemo(() => {
@@ -178,18 +180,8 @@ export function SubscriptionUsageModal({
       Date.parse(cur.checkedAt) > Date.parse(best.checkedAt) ? cur : best
     );
     const allCached = resolved.every((r) => r.fromCache);
-    return `Last checked: ${formatCheckedAt(latest.checkedAt)}${allCached ? ' · cached' : ''}`;
-  }, [entries, anyLoading]);
-
-  const quotaEntries = useMemo(
-    () => entries.filter((entry) => entry.provider !== 'hermes'),
-    [entries]
-  );
-
-  const hermesEntry = useMemo(
-    () => entries.find((entry) => entry.provider === 'hermes'),
-    [entries]
-  );
+    return `Last checked: ${formatCheckedAt(latest.checkedAt, nowMs)}${allCached ? ' · cached' : ''}`;
+  }, [entries, anyLoading, nowMs]);
 
   if (!isOpen) return null;
 
@@ -197,7 +189,6 @@ export function SubscriptionUsageModal({
     <div
       data-testid="subscription-usage-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-      style={{ zoom: uiZoom }}
       onClick={onClose}
     >
       <div
@@ -225,7 +216,6 @@ export function SubscriptionUsageModal({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
-              ref={refreshButtonRef}
               type="button"
               data-testid="subscription-usage-refresh"
               onClick={() => void loadUsage(true)}
@@ -238,6 +228,7 @@ export function SubscriptionUsageModal({
             </button>
             <button
               type="button"
+              ref={closeButtonRef}
               data-testid="subscription-usage-close"
               onClick={onClose}
               className="rounded-md p-1.5 text-zinc-400 hover:bg-[#21262d] hover:text-zinc-200 transition-colors cursor-pointer"
@@ -265,7 +256,7 @@ export function SubscriptionUsageModal({
             </div>
           ) : (
             <>
-              {quotaEntries.length > 0 && (
+              {entries.length > 0 && (
                 <div className="overflow-x-auto rounded-lg border border-[#30363d] bg-[#0d1117]">
                   <table className="w-full text-left text-xs border-collapse">
                     <thead>
@@ -279,7 +270,7 @@ export function SubscriptionUsageModal({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#21262d]">
-                      {quotaEntries.map((entry) => {
+                      {entries.map((entry) => {
                         if (entry.loading) {
                           return (
                             <tr key={entry.provider} data-testid={`usage-loading-${entry.provider}`}>
@@ -360,74 +351,6 @@ export function SubscriptionUsageModal({
                 </div>
               )}
 
-              {hermesEntry && (
-                <div className="rounded-lg border border-[#30363d] bg-[#0d1117] p-3.5 space-y-2.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                    Hermes Credential Pools
-                  </div>
-                  {hermesEntry.loading ? (
-                    <div
-                      data-testid="usage-loading-hermes"
-                      className="flex items-center gap-1.5 text-xs text-zinc-400"
-                    >
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Checking hermes auth list...</span>
-                    </div>
-                  ) : !hermesEntry.result?.ok ? (
-                    <div
-                      data-testid="usage-error-hermes"
-                      className="flex items-center gap-1.5 text-xs text-rose-300"
-                    >
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
-                      <span>{hermesEntry.result?.error || 'Unavailable'}</span>
-                    </div>
-                  ) : (hermesEntry.result.credentialPools ?? []).length === 0 ? (
-                    <div className="text-xs text-zinc-400 italic">No credential pools configured</div>
-                  ) : (
-                    <div className="space-y-2">
-                      {(hermesEntry.result.credentialPools ?? []).map((pool) => (
-                        <div key={pool.pool} className="rounded border border-[#21262d] bg-[#12161c] p-2.5 space-y-1.5">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-mono font-medium text-zinc-200">{pool.pool}</span>
-                            <span className="text-[11px] text-zinc-400">
-                              {pool.credentialCount} credential{pool.credentialCount === 1 ? '' : 's'}
-                            </span>
-                          </div>
-                          <div className="space-y-1">
-                            {pool.credentials.map((cred, index) => (
-                              <div
-                                key={`${pool.pool}-${cred.label}-${index}`}
-                                className="flex items-center justify-between text-[11px] text-zinc-300 font-mono"
-                              >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span className="text-zinc-500">#{index + 1}</span>
-                                  <span className="truncate">{cred.label}</span>
-                                  <span className="text-zinc-500">{cred.authType}</span>
-                                  {cred.priority !== undefined && (
-                                    <span className="text-zinc-500">p{cred.priority}</span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {cred.status && (
-                                    <span className={cred.status === 'exhausted' ? 'text-rose-400' : 'text-amber-300'}>
-                                      {cred.status}
-                                    </span>
-                                  )}
-                                  {cred.active && (
-                                    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-400 border border-emerald-500/30">
-                                      active
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
             </>
           )}
         </div>

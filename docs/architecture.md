@@ -774,6 +774,13 @@ export interface IpcChannels {
   'session:uploadArtifact': (sessionId: string, localFilePath: string) => Promise<Artifact>;
   'session:pasteImage': (sessionId: string, imageBuffer: Uint8Array) => Promise<Artifact>;
 
+  // Subscription Usage
+  'usage:listProviders': () => Promise<SubscriptionUsageProviderId[]>;
+  'usage:getProvider': (
+    provider: SubscriptionUsageProviderId,
+    options?: { forceRefresh?: boolean },
+  ) => Promise<SubscriptionProviderUsageResult>;
+
   // PTY Streaming Events (Bidirectional via webContents / ipcRenderer)
   'pty:write': (channelId: string, data: string) => void;
   'pty:resize': (channelId: string, cols: number, rows: number) => void;
@@ -786,6 +793,12 @@ export interface IpcChannels {
 ```
 
 ---
+
+### Subscription usage
+
+The desktop Usage modal lists enabled local harnesses. The main process accepts requests from the trusted main window document and queries Codex quota windows over the app-server stdio protocol using bounded output.
+
+The main process caches results in memory for 60 seconds. Opening the modal uses the cache, and Refresh bypasses it or joins a matching query already in progress. Configured Claude, Antigravity, and Hermes harnesses show `not-available`. Codex harnesses with project-relative commands or profile or configuration overrides also show `not-available` until usage can be tied to the selected account.
 
 ## 9. Terminal Data Flow
 

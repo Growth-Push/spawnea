@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import type { SubscriptionProviderUsageResult, SubscriptionUsageProviderId } from '@spawnea/domain';
+import type { SubscriptionUsageProviderId } from '@spawnea/domain';
 import { SubscriptionUsageModal } from './SubscriptionUsageModal';
 
 describe('SubscriptionUsageModal', () => {
@@ -13,85 +13,30 @@ describe('SubscriptionUsageModal', () => {
     };
   });
 
-  it('renders per-provider loading state, then quotas and per-provider error rows', async () => {
-    let resolveClaude!: (value: SubscriptionProviderUsageResult) => void;
-    const claudePromise = new Promise<SubscriptionProviderUsageResult>((resolve) => {
-      resolveClaude = resolve;
-    });
-
-    const listUsageProviders = vi.fn().mockResolvedValue(['codex', 'claude', 'agy'] as SubscriptionUsageProviderId[]);
-    const getProviderUsage = vi.fn().mockImplementation((provider: SubscriptionUsageProviderId) => {
-      if (provider === 'codex') {
-        return Promise.resolve({
-          provider: 'codex',
-          ok: true,
-          plan: 'prolite',
-          resetCredits: 3,
-          quotas: [
-            {
-              scope: 'codex',
-              window: '7d',
-              remainingPercent: 48,
-              usedPercent: 52,
-              resetsAt: '2026-12-03T17:34:12.000Z',
-              resetsDisplay: '2026-12-03 14:34 (in 4d 17h 54m)',
-            },
-          ],
-          checkedAt: '2026-11-28T23:40:00.000Z',
-          fromCache: false,
-        });
-      }
-      if (provider === 'claude') {
-        return claudePromise;
-      }
-      return Promise.resolve({
-        provider: 'agy',
-        ok: false,
-        error: 'agy CLI not found in PATH',
-        quotas: [],
-        checkedAt: '2026-11-28T23:40:00.000Z',
-        fromCache: false,
-      });
-    });
-
-    window.spawneaApi = {
-      ...window.spawneaApi,
-      listUsageProviders,
-      getProviderUsage,
-    };
-
+  it('renders quota rows alongside an unavailable Hermes lookup', async () => {
+    window.spawneaApi.listUsageProviders = vi.fn().mockResolvedValue(['codex', 'hermes']);
+    window.spawneaApi.getProviderUsage = vi.fn().mockImplementation(async (provider: SubscriptionUsageProviderId) => ({
+      provider,
+      ok: provider === 'codex',
+      error: provider === 'hermes' ? 'not-available' : undefined,
+      plan: provider === 'codex' ? 'prolite' : undefined,
+      resetCredits: provider === 'codex' ? 3 : undefined,
+      quotas: provider === 'codex' ? [{
+        scope: 'codex',
+        window: '7d',
+        remainingPercent: 48,
+        usedPercent: 52,
+        resetsAt: null,
+        resetsDisplay: '-',
+      }] : [],
+      checkedAt: '2026-11-28T23:40:00.000Z',
+      fromCache: false,
+    }));
     render(<SubscriptionUsageModal isOpen onClose={vi.fn()} />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('usage-loading-claude')).toBeTruthy();
-    });
-
-    expect(screen.getByText('prolite')).toBeTruthy();
+    expect(await screen.findByText('prolite')).toBeTruthy();
     expect(screen.getByText('reset credits: 3')).toBeTruthy();
     expect(screen.getByText('48%')).toBeTruthy();
-    expect(screen.getByTestId('usage-error-agy').textContent).toContain('agy CLI not found in PATH');
-
-    resolveClaude({
-      provider: 'claude',
-      ok: true,
-      quotas: [
-        {
-          scope: 'all',
-          window: '5h',
-          remainingPercent: 67,
-          usedPercent: 33,
-          resetsAt: '2026-11-29T02:39:59.000Z',
-          resetsDisplay: '2026-11-28 23:39 (in 2h 59m)',
-        },
-      ],
-      checkedAt: '2026-11-28T23:40:05.000Z',
-      fromCache: false,
-    });
-
-    await waitFor(() => {
-      expect(screen.queryByTestId('usage-loading-claude')).toBeNull();
-    });
-    expect(screen.getByText('67%')).toBeTruthy();
+    expect(screen.getByText('not-available')).toBeTruthy();
     expect(screen.getByTestId('subscription-usage-checked-at').textContent).toContain('Last checked:');
   });
 
@@ -163,7 +108,8 @@ describe('SubscriptionUsageModal', () => {
     const refreshBtn = screen.getByTestId('subscription-usage-refresh');
     const closeBtn = screen.getByTestId('subscription-usage-close');
     await waitFor(() => {
-      expect(document.activeElement).toBe(refreshBtn);
+      expect(document.activeElement).toBe(closeBtn);
+      expect((refreshBtn as HTMLButtonElement).disabled).toBe(false);
     });
 
     closeBtn.focus();

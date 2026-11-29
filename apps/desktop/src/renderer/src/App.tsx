@@ -211,6 +211,7 @@ export function App(): React.JSX.Element {
       fired = true;
       if (frame !== undefined) focusFramesRef.current.delete(frame);
       if (!appActiveRef.current || typeof window === 'undefined' || typeof document === 'undefined') return;
+      if (document.querySelector('[data-testid="subscription-usage-modal"]')) return;
       window.dispatchEvent(new Event('resize'));
       window.dispatchEvent(new CustomEvent('spawnea:focus-terminal'));
       const activeEl = (document.querySelector('.xterm-helper-textarea') ||
@@ -1378,7 +1379,7 @@ export function App(): React.JSX.Element {
       if ((e.key === 'b' || e.key === 'B') && e.shiftKey && !e.altKey) {
         e.preventDefault();
         e.stopPropagation();
-        setIsSidebarCollapsed((prev) => !prev);
+        if (!isUsageModalOpen) setIsSidebarCollapsed((prev) => !prev);
         return;
       }
 
@@ -1798,8 +1799,7 @@ export function App(): React.JSX.Element {
       />
 
       <SubscriptionUsageModal
-        isOpen={isUsageModalOpen}
-        uiZoom={uiZoom}
+        isOpen={isUsageModalOpen && controlFinalizationRequests.length === 0}
         onClose={handleCloseUsageModal}
       />
 

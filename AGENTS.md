@@ -28,7 +28,7 @@ This repository is designed to be developed heavily with coding agents.
 - If a problem or failure is reported more than once, the agent MUST run and verify the actual runtime execution/builds directly before presenting solutions or asking the user to test.
 - Before fixing a reported UI failure, identify the exact entry point the user used (dialog, button, screenshot, error text) and search for every code path that reaches the failing behavior. The fix covers all of them, or the report states which ones it does not.
 - Fix the reported behavior first. Root-cause investigation beyond what the fix needs is a separate, time-boxed step; report unresolved causes as remaining limitations instead of expanding the fix.
-- After merging a change the user will test in the running app, fast-forward and rebuild (`pnpm build`) the checkout the app runs from, and tell the user to restart the app. The app runs the built bundle, so unbuilt merges are invisible.
+- After merging a change the user will test in the desktop app, fast-forward the checkout the app runs from and tell the user to restart it. Run `pnpm build` before launching with `pnpm app`. The `pnpm start` and `pnpm dev` commands build what they launch.
 - When running or verifying the Electron desktop app on Linux/Wayland environments, always execute via the local project binary (`./apps/desktop/node_modules/.bin/electron`) using native Wayland flags (`--ozone-platform=wayland` or `--ozone-platform-hint=auto`) to prevent Xwayland mapping stalls.
 
 

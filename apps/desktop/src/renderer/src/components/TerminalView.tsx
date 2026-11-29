@@ -19,6 +19,12 @@ import { ReconnectionBanner } from './ReconnectionBanner.js';
 import { findReferences, ReferenceActions, ReferencePreview, useReferenceContext, type Reference } from './reference-actions';
 import { installReferenceHighlights, referenceLinkProvider, selectedTextFromBuffer, terminalCellAtClick, terminalReferenceAtClick, type CellPosition } from './terminal-references';
 
+function canAutomaticallyFocusTerminal(): boolean {
+  return typeof document !== 'undefined' &&
+    !document.querySelector('[data-testid="subscription-usage-modal"]') &&
+    !document.activeElement?.closest('[role="tab"], input, textarea, select, [contenteditable="true"]');
+}
+
 interface TerminalViewProps {
   session: Session;
   agent?: Agent;
@@ -305,7 +311,7 @@ export function TerminalView({
                 setPtyChannelId(data.ptyChannelId);
                 setConnectionStatus('connected');
                 term.options.disableStdin = false;
-                if (typeof document !== 'undefined' && !document.activeElement?.closest('[role="tab"], input, textarea, select, [contenteditable="true"]')) {
+                if (canAutomaticallyFocusTerminal()) {
                   term.focus();
                 }
                 showToast('Connection restored successfully');
@@ -435,10 +441,7 @@ export function TerminalView({
           }
 
           const focusTimer = setTimeout(() => {
-            if (
-              typeof document !== 'undefined' &&
-              !document.activeElement?.closest('[role="tab"], input, textarea, select, [contenteditable="true"]')
-            ) {
+            if (canAutomaticallyFocusTerminal()) {
               term.focus();
             }
           }, 50);
@@ -550,7 +553,7 @@ export function TerminalView({
           );
           term.writeln(`Type interactive commands below:`);
           term.write('\r\n$ ');
-          if (!document.activeElement?.closest('[role="tab"], input, textarea, select, [contenteditable="true"]')) {
+          if (canAutomaticallyFocusTerminal()) {
             term.focus();
           }
 
