@@ -451,25 +451,11 @@ export class SubscriptionUsageService {
       };
 
       const writeMessages = (msgs: readonly Record<string, unknown>[]) => {
+        if (!proc.stdin || proc.stdin.destroyed || !proc.stdin.writable) return;
         try {
-          if (proc.stdin && !proc.stdin.destroyed && proc.stdin.writable) {
-            proc.stdin.write(`${msgs.map((m) => JSON.stringify(m)).join('\n')}\n`);
-          } else {
-            finish({
-              provider: 'codex',
-              ok: false,
-              error: 'invalid output',
-              quotas: [],
-            });
-          }
+          proc.stdin.write(`${msgs.map((message) => JSON.stringify(message)).join('\n')}\n`);
         } catch {
           this.logger.warn('Codex stdin write failed', { provider: 'codex' });
-          finish({
-            provider: 'codex',
-            ok: false,
-            error: 'invalid output',
-            quotas: [],
-          });
         }
       };
 
@@ -495,13 +481,9 @@ export class SubscriptionUsageService {
       });
 
       proc.stdin?.on('error', () => {
+        // A child can close stdin before Node reports its exit code. Let close
+        // or the query timeout settle the result.
         this.logger.warn('Codex stdin error', { provider: 'codex' });
-        finish({
-          provider: 'codex',
-          ok: false,
-          error: 'invalid output',
-          quotas: [],
-        });
       });
 
       proc.stdout?.on('data', (chunk: Buffer) => {

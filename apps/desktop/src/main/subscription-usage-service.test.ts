@@ -235,7 +235,7 @@ describe.skipIf(process.platform === 'win32')('SubscriptionUsageService POSIX pr
 
       const res = await service.getProviderUsage('codex');
       expect(res.ok).toBe(false);
-      expect(['invalid output', 'exited with code 1']).toContain(res.error);
+      expect(res.error).toBe('exited with code 1');
       expect(res.quotas).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
