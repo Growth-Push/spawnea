@@ -35,6 +35,7 @@ describe('subscription-usage-service parsers & helpers', () => {
             agy_cli: { id: 'agy_cli', name: 'Agy', command: 'agy', args: [], enabled: true },
             hermes_cli: { id: 'hermes_cli', name: 'Hermes', command: 'hermes', args: [], enabled: true },
             disabled_claude: { id: 'disabled_claude', name: 'Claude Off', command: 'claude', args: [], enabled: false },
+            constructor_cmd: { id: 'constructor_cmd', name: 'Ctor', command: 'constructor', args: [], enabled: true },
             shell: { id: 'shell', name: 'Shell', command: 'zsh', args: [], enabled: true },
           },
         },
@@ -178,11 +179,13 @@ describe('subscription-usage-service parsers & helpers', () => {
     expect(emptyParsed.error).toBe('invalid output');
   });
 
-  it('parses hermes auth list output without leaking credential ids', () => {
+  it('parses hermes auth list output without leaking credential ids, including custom pools and spaced labels', () => {
     const stdout = [
       'openai-codex (2 credentials):',
       '  #1  device_code          oauth   id=390733 priority=0 device_code',
-      '  #2  codex-pe             oauth   id=99ae19 priority=1 device_code ←',
+      '  #2  Work account         oauth   id=99ae19 priority=1 device_code ←',
+      'custom:together.ai (1 credentials):',
+      '  #1  Together key         api_key id=ab12cd priority=0',
     ].join('\n');
 
     const parsed = parseHermesAuthListOutput(stdout);
@@ -196,13 +199,21 @@ describe('subscription-usage-service parsers & helpers', () => {
           credentialCount: 2,
           credentials: [
             { label: 'device_code', authType: 'oauth', priority: 0 },
-            { label: 'codex-pe', authType: 'oauth', priority: 1, active: true },
+            { label: 'Work account', authType: 'oauth', priority: 1, active: true },
+          ],
+        },
+        {
+          pool: 'custom:together.ai',
+          credentialCount: 1,
+          credentials: [
+            { label: 'Together key', authType: 'api_key', priority: 0 },
           ],
         },
       ],
     });
     expect(JSON.stringify(parsed)).not.toContain('390733');
     expect(JSON.stringify(parsed)).not.toContain('99ae19');
+    expect(JSON.stringify(parsed)).not.toContain('ab12cd');
   });
 
   it('sanitizes tokens from error messages', () => {
@@ -531,6 +542,67 @@ setInterval(() => {}, 1000);
       const claudeRes = await service.getProviderUsage('claude');
       expect(claudeRes.ok).toBe(false);
       expect(claudeRes.error).toBe('credentials missing');
+
+      // Malformed JSON credentials must not log raw file contents.
+      const badCredsPath = join(dir, 'bad-creds.json');
+      writeFileSync(badCredsPath, 'RAW_MALFORMED_TOKEN_SECRET_XYZ');
+      const warnSpy2 = vi.fn();
+      const service2 = new SubscriptionUsageService({
+        getCatalog: () => null,
+        pathValue: binDir,
+        credentialsPath: badCredsPath,
+        logger: {
+          namespace: 'test',
+          minLevel: 'debug',
+          debug: vi.fn(),
+          info: vi.fn(),
+          warn: warnSpy2,
+          error: vi.fn(),
+          child: vi.fn(),
+        },
+      });
+      const badRes = await service2.getProviderUsage('claude');
+      expect(badRes.ok).toBe(false);
+      expect(badRes.error).toBe('credentials missing');
+      expect(JSON.stringify(warnSpy2.mock.calls)).not.toContain('RAW_MALFORMED_TOKEN_SECRET_XYZ');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses configured absolute executable path from catalog even when PATH is empty', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'spawnea-abs-exec-'));
+    try {
+      const customAgy = join(dir, 'agy');
+      const { chmodSync } = await import('node:fs');
+      writeFileSync(
+        customAgy,
+        '#!/bin/sh\nprintf \'%s\\t%s\\t%s\\t%s\\n\' \'Gemini Models\' \'Weekly Limit Remaining\' \'50%\' \'2026-12-03T09:01:21Z\'\n'
+      );
+      chmodSync(customAgy, 0o755);
+
+      const catalog: OperationalCatalog = {
+        version: 1,
+        hosts: {
+          local: {
+            id: 'local',
+            name: 'Local',
+            enabled: true,
+            projects: {},
+            harnesses: {
+              agy_abs: { id: 'agy_abs', name: 'Agy', command: customAgy, args: [], enabled: true },
+            },
+          },
+        },
+      };
+
+      const service = new SubscriptionUsageService({
+        getCatalog: () => catalog,
+        pathValue: '',
+      });
+      const res = await service.getProviderUsage('agy');
+      expect(res.ok).toBe(true);
+      expect(res.quotas[0]?.remainingPercent).toBe(50);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

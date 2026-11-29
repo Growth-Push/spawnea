@@ -121,19 +121,25 @@ function round1(value: number): number {
 }
 
 export function listConfiguredLocalProviders(catalog: OperationalCatalog | null): SubscriptionUsageProviderId[] {
-  if (!catalog) return [];
-  const providers: SubscriptionUsageProviderId[] = [];
-  const seen = new Set<SubscriptionUsageProviderId>();
+  return Array.from(resolveConfiguredLocalProviderCommands(catalog).keys());
+}
+
+export function resolveConfiguredLocalProviderCommands(
+  catalog: OperationalCatalog | null
+): Map<SubscriptionUsageProviderId, string> {
+  const providers = new Map<SubscriptionUsageProviderId, string>();
+  if (!catalog) return providers;
 
   for (const host of Object.values(catalog.hosts)) {
     if (!host.enabled || host.ssh) continue;
     for (const harness of Object.values(host.harnesses)) {
       if (!harness.enabled) continue;
       const executable = normalizeHarnessExecutable(harness.command);
-      const provider = EXECUTABLE_TO_PROVIDER[executable];
-      if (provider && !seen.has(provider)) {
-        seen.add(provider);
-        providers.push(provider);
+      if (Object.hasOwn(EXECUTABLE_TO_PROVIDER, executable)) {
+        const provider = EXECUTABLE_TO_PROVIDER[executable];
+        if (!providers.has(provider)) {
+          providers.set(provider, harness.command.trim());
+        }
       }
     }
   }
@@ -311,7 +317,7 @@ export function parseHermesAuthListOutput(stdout: string): SubscriptionProviderU
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    const headerMatch = /^([A-Za-z0-9_.-]+)\s+\((\d+)\s+credentials?\):$/i.exec(trimmed);
+    const headerMatch = /^([A-Za-z0-9_.:-]+)\s+\((\d+)\s+credentials?\):$/i.exec(trimmed);
     if (headerMatch) {
       current = {
         pool: headerMatch[1],
@@ -322,17 +328,30 @@ export function parseHermesAuthListOutput(stdout: string): SubscriptionProviderU
       continue;
     }
 
+    if (rawLine === trimmed && !trimmed.startsWith('#')) {
+      current = null;
+      continue;
+    }
+
     if (current && trimmed.startsWith('#')) {
       const active = trimmed.includes('←');
       const withoutMarker = trimmed.replace(/←/g, '').trim();
-      const withoutId = withoutMarker.replace(/\bid=[A-Za-z0-9_-]+/g, '').trim();
-      const priorityMatch = /\bpriority=(-?\d+)/i.exec(withoutId);
+      const idMatch = /\bid=[A-Za-z0-9_-]+/.exec(withoutMarker);
+      const beforeId = idMatch ? withoutMarker.slice(0, idMatch.index).trim() : withoutMarker;
+      const afterId = idMatch ? withoutMarker.slice(idMatch.index + idMatch[0].length).trim() : '';
+
+      const beforeTokens = beforeId.split(/\s+/);
+      // Format: #<n> <label (may contain spaces)> <authType>
+      const bodyTokens = beforeTokens[0]?.startsWith('#') ? beforeTokens.slice(1) : beforeTokens;
+      const authType = bodyTokens.length >= 2 ? bodyTokens[bodyTokens.length - 1] : 'oauth';
+      const label = bodyTokens.length >= 2 ? bodyTokens.slice(0, -1).join(' ') : (bodyTokens[0] || 'credential');
+
+      const priorityMatch = /\bpriority=(-?\d+)/i.exec(afterId || withoutMarker);
       const priority = priorityMatch ? Number(priorityMatch[1]) : undefined;
-      const cleaned = withoutId.replace(/\bpriority=-?\d+/gi, '').trim();
-      const tokens = cleaned.split(/\s+/);
-      const label = tokens[1] || tokens[0] || 'credential';
-      const authType = tokens[2] || 'oauth';
-      const trailing = tokens.slice(3).filter((t) => t !== authType && t !== label);
+      const trailing = (afterId || withoutMarker)
+        .replace(/\bpriority=-?\d+/gi, '')
+        .split(/\s+/)
+        .filter(Boolean);
       const statusHint = trailing.find((t) => /exhausted|cooldown|expired|error|ok/i.test(t));
 
       const entry: HermesCredentialEntry = {
@@ -390,13 +409,11 @@ function killProcessGroup(pid: number | undefined, proc: ChildProcess, signal: N
 
 function forceKillProcessTree(proc: ChildProcess): void {
   destroyProcessStreams(proc);
-  if (proc.exitCode !== null || proc.killed) return;
   const pid = proc.pid;
+  if (!pid && (proc.exitCode !== null || proc.killed)) return;
   killProcessGroup(pid, proc, 'SIGTERM');
   const timer = setTimeout(() => {
-    if (proc.exitCode === null) {
-      killProcessGroup(pid, proc, 'SIGKILL');
-    }
+    killProcessGroup(pid, proc, 'SIGKILL');
   }, KILL_GRACE_MS);
   timer.unref?.();
 }
@@ -418,6 +435,16 @@ export async function handleUsageGetProvider(
 }
 
 async function resolveBinaryInPath(binaryName: string, pathValue: string): Promise<string | null> {
+  if (isAbsolute(binaryName)) {
+    try {
+      const info = await stat(binaryName);
+      if (!info.isFile()) return null;
+      await access(binaryName, constants.X_OK);
+      return binaryName;
+    } catch {
+      return null;
+    }
+  }
   const directories = pathValue.split(delimiter).filter((entry) => entry && isAbsolute(entry));
   for (const directory of directories) {
     const candidate = join(directory, binaryName);
@@ -564,8 +591,12 @@ export class SubscriptionUsageService {
     }
   }
 
+  private getConfiguredCommand(provider: SubscriptionUsageProviderId): string {
+    return resolveConfiguredLocalProviderCommands(this.getCatalog()).get(provider) ?? provider;
+  }
+
   private async fetchCodex(): Promise<SubscriptionProviderUsage> {
-    const binary = await resolveBinaryInPath('codex', this.pathValue);
+    const binary = await resolveBinaryInPath(this.getConfiguredCommand('codex'), this.pathValue);
     if (!binary) {
       return { provider: 'codex', ok: false, error: 'not installed', quotas: [] };
     }
@@ -708,7 +739,7 @@ export class SubscriptionUsageService {
   }
 
   private async fetchClaude(): Promise<SubscriptionProviderUsage> {
-    const binary = await resolveBinaryInPath('claude', this.pathValue);
+    const binary = await resolveBinaryInPath(this.getConfiguredCommand('claude'), this.pathValue);
     if (!binary) {
       return { provider: 'claude', ok: false, error: 'not installed', quotas: [] };
     }
@@ -732,8 +763,8 @@ export class SubscriptionUsageService {
       if (typeof parsed?.claudeAiOauth?.accessToken === 'string' && parsed.claudeAiOauth.accessToken.trim()) {
         token = parsed.claudeAiOauth.accessToken.trim();
       }
-    } catch (err) {
-      this.logger.warn('Claude credentials invalid JSON', { provider: 'claude', reason: sanitizeUsageError(err) });
+    } catch {
+      this.logger.warn('Claude credentials invalid JSON', { provider: 'claude' });
       return {
         provider: 'claude',
         ok: false,
@@ -788,7 +819,7 @@ export class SubscriptionUsageService {
   }
 
   private async fetchAgy(): Promise<SubscriptionProviderUsage> {
-    const binary = await resolveBinaryInPath('agy', this.pathValue);
+    const binary = await resolveBinaryInPath(this.getConfiguredCommand('agy'), this.pathValue);
     if (!binary) {
       return { provider: 'agy', ok: false, error: 'not installed', quotas: [] };
     }
@@ -812,7 +843,7 @@ export class SubscriptionUsageService {
   }
 
   private async fetchHermes(): Promise<SubscriptionProviderUsage> {
-    const binary = await resolveBinaryInPath('hermes', this.pathValue);
+    const binary = await resolveBinaryInPath(this.getConfiguredCommand('hermes'), this.pathValue);
     if (!binary) {
       return { provider: 'hermes', ok: false, error: 'not installed', quotas: [] };
     }
