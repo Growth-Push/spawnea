@@ -180,4 +180,42 @@ describe('SubscriptionUsageModal', () => {
     });
     expect(document.activeElement).toBe(trigger);
   });
+
+  it('clears abandoned loading rows when listUsageProviders fails on reopen', async () => {
+    let rejectSecondList!: (err: Error) => void;
+    const listUsageProviders = vi
+      .fn()
+      .mockResolvedValueOnce(['codex'] as SubscriptionUsageProviderId[])
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectSecondList = reject;
+          })
+      );
+    const getProviderUsage = vi.fn().mockImplementation(
+      () => new Promise(() => {}) // Never resolves before close
+    );
+
+    window.spawneaApi = {
+      ...window.spawneaApi,
+      listUsageProviders,
+      getProviderUsage,
+    };
+
+    const { rerender } = render(<SubscriptionUsageModal isOpen onClose={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('usage-loading-codex')).toBeTruthy();
+    });
+
+    rerender(<SubscriptionUsageModal isOpen={false} onClose={vi.fn()} />);
+    rerender(<SubscriptionUsageModal isOpen onClose={vi.fn()} />);
+
+    rejectSecondList(new Error('catalog unavailable'));
+
+    await waitFor(() => {
+      expect(screen.getByText('catalog unavailable')).toBeTruthy();
+    });
+    const refreshBtn = screen.getByTestId('subscription-usage-refresh') as HTMLButtonElement;
+    expect(refreshBtn.disabled).toBe(false);
+  });
 });

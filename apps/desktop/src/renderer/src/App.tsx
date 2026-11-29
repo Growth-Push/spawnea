@@ -1329,6 +1329,9 @@ export function App(): React.JSX.Element {
 
       // 1. Quick Switcher: Ctrl+P / Cmd+P / Ctrl+K / Cmd+K
       if (isCtrl && !e.shiftKey && !e.altKey && (e.key === 'p' || e.key === 'P' || e.key === 'k' || e.key === 'K')) {
+        if (isUsageModalOpen) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         setIsQuickSwitcherOpen((prev) => !prev);
@@ -1349,6 +1352,9 @@ export function App(): React.JSX.Element {
 
       // 3. Tab Navigation: Alt+1..6
       if (e.altKey && !isCtrl && !e.shiftKey) {
+        if (isUsageModalOpen) {
+          return;
+        }
         const tabKeyMap: Record<string, WorkspaceTabType> = {
           '1': 'terminal',
           '2': 'files',

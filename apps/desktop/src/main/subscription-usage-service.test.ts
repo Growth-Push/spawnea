@@ -603,6 +603,76 @@ setInterval(() => {}, 1000);
       const res = await service.getProviderUsage('agy');
       expect(res.ok).toBe(true);
       expect(res.quotas[0]?.remainingPercent).toBe(50);
+
+      // Changing configured executable in catalog invalidates cache immediately.
+      const customAgy2 = join(dir, 'agy2', 'agy');
+      const { mkdirSync } = await import('node:fs');
+      mkdirSync(join(dir, 'agy2'));
+      writeFileSync(
+        customAgy2,
+        '#!/bin/sh\nprintf \'%s\\t%s\\t%s\\t%s\\n\' \'Gemini Models\' \'Weekly Limit Remaining\' \'90%\' \'2026-12-03T09:01:21Z\'\n'
+      );
+      chmodSync(customAgy2, 0o755);
+      catalog.hosts.local.harnesses.agy_abs.command = customAgy2;
+
+      const res2 = await service.getProviderUsage('agy');
+      expect(res2.fromCache).toBe(false);
+      expect(res2.quotas[0]?.remainingPercent).toBe(90);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('completes Codex initialize handshake before sending initialized and rateLimits/read', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'spawnea-codex-handshake-'));
+    try {
+      const binDir = join(dir, 'bin');
+      const codexBin = join(binDir, 'codex');
+      const { mkdirSync, chmodSync } = await import('node:fs');
+      mkdirSync(binDir);
+      writeFileSync(
+        codexBin,
+        `#!${process.execPath}
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin });
+let step = 0;
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (step === 0 && msg.id === 1 && msg.method === 'initialize') {
+    step = 1;
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }) + '\\n');
+  } else if (step === 1 && msg.method === 'notifications/initialized') {
+    step = 2;
+  } else if (step === 2 && msg.id === 2 && msg.method === 'account/rateLimits/read') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      result: {
+        rateLimitsByLimitId: {
+          codex: {
+            planType: 'plus',
+            primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: '2026-12-03T17:34:12Z' },
+          },
+        },
+      },
+    }) + '\\n');
+    process.exit(0);
+  }
+});
+`
+      );
+      chmodSync(codexBin, 0o755);
+
+      const service = new SubscriptionUsageService({
+        getCatalog: () => null,
+        pathValue: binDir,
+        codexTimeoutMs: 2_000,
+      });
+
+      const res = await service.getProviderUsage('codex');
+      expect(res.ok).toBe(true);
+      expect(res.plan).toBe('plus');
+      expect(res.quotas[0]?.remainingPercent).toBe(75);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

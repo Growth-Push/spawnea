@@ -23,6 +23,7 @@ const CLAUDE_TIMEOUT_MS = 10_000;
 const AGY_TIMEOUT_MS = 20_000;
 const HERMES_TIMEOUT_MS = 10_000;
 const KILL_GRACE_MS = 1_000;
+const MAX_STDOUT_BYTES = 1024 * 1024;
 
 const EXECUTABLE_TO_PROVIDER: Readonly<Record<string, SubscriptionUsageProviderId>> = {
   codex: 'codex',
@@ -173,7 +174,8 @@ export function parseCodexRateLimitsResult(
       const win = entry[slot];
       if (!win || typeof win !== 'object') continue;
       const winObj = win as Record<string, unknown>;
-      const used = Number(winObj.usedPercent ?? 0);
+      if (winObj.usedPercent === null || winObj.usedPercent === undefined) continue;
+      const used = Number(winObj.usedPercent);
       if (!Number.isFinite(used)) continue;
       const remainingPercent = Math.max(0, round1(100 - used));
       const usedPercent = round1(used);
@@ -475,9 +477,15 @@ export interface SubscriptionUsageServiceOptions {
 }
 
 interface CacheEntry {
+  command: string;
   data: SubscriptionProviderUsage;
   checkedAt: string;
   checkedAtMs: number;
+}
+
+interface InFlightEntry {
+  command: string;
+  promise: Promise<SubscriptionProviderUsageResult>;
 }
 
 export class SubscriptionUsageService {
@@ -493,7 +501,7 @@ export class SubscriptionUsageService {
   private readonly agyTimeoutMs: number;
   private readonly hermesTimeoutMs: number;
   private readonly cache = new Map<SubscriptionUsageProviderId, CacheEntry>();
-  private readonly inFlight = new Map<SubscriptionUsageProviderId, Promise<SubscriptionProviderUsageResult>>();
+  private readonly inFlight = new Map<SubscriptionUsageProviderId, InFlightEntry>();
   private readonly generation = new Map<SubscriptionUsageProviderId, number>();
 
   constructor(options: SubscriptionUsageServiceOptions) {
@@ -519,11 +527,12 @@ export class SubscriptionUsageService {
     options?: { forceRefresh?: boolean }
   ): Promise<SubscriptionProviderUsageResult> {
     const forceRefresh = options?.forceRefresh === true;
+    const configuredCommand = this.getConfiguredCommand(provider);
     const nowMs = this.now();
 
     if (!forceRefresh) {
       const cached = this.cache.get(provider);
-      if (cached && nowMs - cached.checkedAtMs < this.cacheTtlMs) {
+      if (cached && cached.command === configuredCommand && nowMs - cached.checkedAtMs < this.cacheTtlMs) {
         return {
           ...cached.data,
           checkedAt: cached.checkedAt,
@@ -531,23 +540,24 @@ export class SubscriptionUsageService {
         };
       }
       const existing = this.inFlight.get(provider);
-      if (existing) return existing;
+      if (existing && existing.command === configuredCommand) return existing.promise;
     }
 
     const gen = (this.generation.get(provider) ?? 0) + 1;
     this.generation.set(provider, gen);
 
-    const promise = this.fetchAndCache(provider, gen).finally(() => {
-      if (this.inFlight.get(provider) === promise) {
+    const promise = this.fetchAndCache(provider, configuredCommand, gen).finally(() => {
+      if (this.inFlight.get(provider)?.promise === promise) {
         this.inFlight.delete(provider);
       }
     });
-    this.inFlight.set(provider, promise);
+    this.inFlight.set(provider, { command: configuredCommand, promise });
     return promise;
   }
 
   private async fetchAndCache(
     provider: SubscriptionUsageProviderId,
+    configuredCommand: string,
     gen: number
   ): Promise<SubscriptionProviderUsageResult> {
     let data: SubscriptionProviderUsage;
@@ -569,7 +579,7 @@ export class SubscriptionUsageService {
     const checkedAtMs = this.now();
     const checkedAt = new Date(checkedAtMs).toISOString();
     if (this.generation.get(provider) === gen) {
-      this.cache.set(provider, { data, checkedAt, checkedAtMs });
+      this.cache.set(provider, { command: configuredCommand, data, checkedAt, checkedAtMs });
     }
     return {
       ...data,
@@ -609,7 +619,9 @@ export class SubscriptionUsageService {
 
       let settled = false;
       let stdoutBuffer = '';
+      let stdoutBytes = 0;
       let stderrBuffer = '';
+      let initializedSent = false;
 
       const finish = (result: SubscriptionProviderUsage) => {
         if (settled) return;
@@ -617,6 +629,29 @@ export class SubscriptionUsageService {
         clearTimeout(timer);
         forceKillProcessTree(proc);
         resolve(result);
+      };
+
+      const writeMessages = (msgs: readonly Record<string, unknown>[]) => {
+        try {
+          if (proc.stdin && !proc.stdin.destroyed && proc.stdin.writable) {
+            proc.stdin.write(`${msgs.map((m) => JSON.stringify(m)).join('\n')}\n`);
+          } else {
+            finish({
+              provider: 'codex',
+              ok: false,
+              error: 'invalid output',
+              quotas: [],
+            });
+          }
+        } catch (err) {
+          this.logger.warn('Codex stdin write failed', { provider: 'codex', reason: sanitizeUsageError(err) });
+          finish({
+            provider: 'codex',
+            ok: false,
+            error: 'invalid output',
+            quotas: [],
+          });
+        }
       };
 
       const timer = setTimeout(() => {
@@ -657,6 +692,17 @@ export class SubscriptionUsageService {
       });
 
       proc.stdout?.on('data', (chunk: Buffer) => {
+        stdoutBytes += chunk.length;
+        if (stdoutBytes > MAX_STDOUT_BYTES) {
+          this.logger.warn('Codex stdout exceeded byte limit', { provider: 'codex' });
+          finish({
+            provider: 'codex',
+            ok: false,
+            error: 'invalid output',
+            quotas: [],
+          });
+          return;
+        }
         stdoutBuffer += chunk.toString('utf8');
         let newlineIdx = stdoutBuffer.indexOf('\n');
         while (newlineIdx !== -1) {
@@ -665,7 +711,28 @@ export class SubscriptionUsageService {
           if (line) {
             try {
               const obj = JSON.parse(line) as Record<string, unknown>;
-              if (obj.id === 2) {
+              if (obj.id === 1 && !initializedSent) {
+                if ('error' in obj && obj.error) {
+                  this.logger.warn('Codex initialize returned error', {
+                    provider: 'codex',
+                    reason: sanitizeUsageError(
+                      typeof obj.error === 'object' ? JSON.stringify(obj.error) : obj.error
+                    ),
+                  });
+                  finish({
+                    provider: 'codex',
+                    ok: false,
+                    error: 'invalid output',
+                    quotas: [],
+                  });
+                  return;
+                }
+                initializedSent = true;
+                writeMessages([
+                  { jsonrpc: '2.0', method: 'notifications/initialized' },
+                  { jsonrpc: '2.0', id: 2, method: 'account/rateLimits/read', params: {} },
+                ]);
+              } else if (obj.id === 2) {
                 if ('error' in obj && obj.error) {
                   this.logger.warn('Codex JSON-RPC returned error', {
                     provider: 'codex',
@@ -710,31 +777,9 @@ export class SubscriptionUsageService {
         }
       });
 
-      const messages = [
+      writeMessages([
         { jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: 'spawnea', version: '1.0.0' } } },
-        { jsonrpc: '2.0', method: 'notifications/initialized' },
-        { jsonrpc: '2.0', id: 2, method: 'account/rateLimits/read', params: {} },
-      ];
-      try {
-        if (proc.stdin && !proc.stdin.destroyed && proc.stdin.writable) {
-          proc.stdin.write(`${messages.map((m) => JSON.stringify(m)).join('\n')}\n`);
-        } else {
-          finish({
-            provider: 'codex',
-            ok: false,
-            error: 'invalid output',
-            quotas: [],
-          });
-        }
-      } catch (err) {
-        this.logger.warn('Codex stdin write failed', { provider: 'codex', reason: sanitizeUsageError(err) });
-        finish({
-          provider: 'codex',
-          ok: false,
-          error: 'invalid output',
-          quotas: [],
-        });
-      }
+      ]);
     });
   }
 
@@ -880,13 +925,14 @@ export class SubscriptionUsageService {
 
       let settled = false;
       let stdout = '';
+      let stdoutBytes = 0;
       let stderr = '';
 
       const finish = (result: { stdout: string; stderr: string; exitCode: number | null; timedOut: boolean; error?: unknown }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (result.timedOut) {
+        if (result.timedOut || result.error) {
           forceKillProcessTree(proc);
         } else {
           destroyProcessStreams(proc);
@@ -906,6 +952,18 @@ export class SubscriptionUsageService {
       });
 
       proc.stdout?.on('data', (chunk: Buffer) => {
+        stdoutBytes += chunk.length;
+        if (stdoutBytes > MAX_STDOUT_BYTES) {
+          this.logger.warn('Provider command stdout exceeded byte limit', { provider });
+          finish({
+            stdout: '',
+            stderr,
+            exitCode: null,
+            timedOut: false,
+            error: new Error('stdout exceeded limit'),
+          });
+          return;
+        }
         stdout += chunk.toString('utf8');
       });
 

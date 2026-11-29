@@ -59,6 +59,7 @@ export function SubscriptionUsageModal({
     } catch (err) {
       if (requestSeqRef.current !== seq) return;
       setIsListingProviders(false);
+      setEntries([]);
       setListError(err instanceof Error ? err.message : 'Failed to list configured local harnesses.');
       return;
     }
