@@ -44,6 +44,9 @@ export function SubscriptionUsageModal({
   const [isListingProviders, setIsListingProviders] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const refreshButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const loadUsage = useCallback(async (forceRefresh: boolean) => {
     const seq = ++requestSeqRef.current;
@@ -110,14 +113,55 @@ export function SubscriptionUsageModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    if (refreshButtonRef.current && !refreshButtonRef.current.disabled) {
+      refreshButtonRef.current.focus();
+    } else {
+      dialogRef.current?.focus();
+    }
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         onClose();
+        return;
+      }
+
+      if (event.key === 'Tab') {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const focusable = Array.from(
+          dialog.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]):not([disabled])'
+          )
+        );
+        if (focusable.length === 0) {
+          event.preventDefault();
+          dialog.focus();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey) {
+          if (!active || active === first || active === dialog || !dialog.contains(active)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !dialog.contains(active)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      previousFocusRef.current?.focus();
+      previousFocusRef.current = null;
+    };
   }, [isOpen, onClose]);
 
   const anyLoading = isListingProviders || entries.some((entry) => entry.loading);
@@ -156,10 +200,12 @@ export function SubscriptionUsageModal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="subscription-usage-title"
-        className="w-full max-w-3xl rounded-xl border border-[#30363d] bg-[#161b22] text-zinc-100 shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl rounded-xl border border-[#30363d] bg-[#161b22] text-zinc-100 shadow-2xl overflow-hidden outline-none"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-4 border-b border-[#30363d] px-5 py-4 bg-[#12161c]">
@@ -178,6 +224,7 @@ export function SubscriptionUsageModal({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
+              ref={refreshButtonRef}
               type="button"
               data-testid="subscription-usage-refresh"
               onClick={() => void loadUsage(true)}

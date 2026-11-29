@@ -139,4 +139,45 @@ describe('SubscriptionUsageModal', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('(F) moves focus into modal on open, traps Tab/Shift+Tab, and restores focus on close', async () => {
+    function Harness() {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <div>
+          <button type="button" data-testid="trigger-btn" onClick={() => setOpen(true)}>
+            Open Usage
+          </button>
+          <SubscriptionUsageModal isOpen={open} onClose={() => setOpen(false)} />
+        </div>
+      );
+    }
+
+    render(<Harness />);
+    const trigger = screen.getByTestId('trigger-btn');
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+
+    const refreshBtn = screen.getByTestId('subscription-usage-refresh');
+    const closeBtn = screen.getByTestId('subscription-usage-close');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(refreshBtn);
+    });
+
+    closeBtn.focus();
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(document.activeElement).toBe(refreshBtn);
+
+    refreshBtn.focus();
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(closeBtn);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('subscription-usage-modal')).toBeNull();
+    });
+    expect(document.activeElement).toBe(trigger);
+  });
 });

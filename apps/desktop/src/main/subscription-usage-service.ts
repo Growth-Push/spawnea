@@ -4,10 +4,12 @@ import { access, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import {
+  createLogger,
   maskSensitiveString,
   normalizeHarnessExecutable,
   type HermesCredentialEntry,
   type HermesCredentialPool,
+  type Logger,
   type OperationalCatalog,
   type SubscriptionProviderUsage,
   type SubscriptionProviderUsageResult,
@@ -73,11 +75,7 @@ export function formatResetTime(
   }
 
   const targetMs = target.getTime();
-  if (Number.isNaN(targetMs)) {
-    const rawStr = String(isoOrEpoch).trim();
-    return { resetsAt: rawStr, resetsDisplay: rawStr };
-  }
-  if (targetMs <= 0) {
+  if (Number.isNaN(targetMs) || targetMs <= 0) {
     return { resetsAt: null, resetsDisplay: '-' };
   }
 
@@ -293,7 +291,7 @@ export function parseAgyUsageOutput(
     return {
       provider: 'agy',
       ok: false,
-      error: 'no quota rows parsed from agy -p /usage',
+      error: 'invalid output',
       quotas: [],
     };
   }
@@ -356,23 +354,67 @@ export function parseHermesAuthListOutput(stdout: string): SubscriptionProviderU
   };
 }
 
-function forceKillProcess(proc: ChildProcess): void {
-  if (proc.exitCode !== null || proc.killed) return;
+function destroyProcessStreams(proc: ChildProcess): void {
   try {
-    proc.kill('SIGTERM');
+    proc.stdin?.destroy();
   } catch {
-    return;
+    // Ignore stream destroy errors.
   }
+  try {
+    proc.stdout?.destroy();
+  } catch {
+    // Ignore stream destroy errors.
+  }
+  try {
+    proc.stderr?.destroy();
+  } catch {
+    // Ignore stream destroy errors.
+  }
+}
+
+function killProcessGroup(pid: number | undefined, proc: ChildProcess, signal: NodeJS.Signals): void {
+  if (pid && pid > 0) {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // Fallback to direct child kill if process group no longer exists or is unsupported.
+    }
+  }
+  try {
+    proc.kill(signal);
+  } catch {
+    // Ignore already-exited process.
+  }
+}
+
+function forceKillProcessTree(proc: ChildProcess): void {
+  destroyProcessStreams(proc);
+  if (proc.exitCode !== null || proc.killed) return;
+  const pid = proc.pid;
+  killProcessGroup(pid, proc, 'SIGTERM');
   const timer = setTimeout(() => {
     if (proc.exitCode === null) {
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        // Ignore already-exited process.
-      }
+      killProcessGroup(pid, proc, 'SIGKILL');
     }
   }, KILL_GRACE_MS);
   timer.unref?.();
+}
+
+export async function handleUsageGetProvider(
+  service: Pick<SubscriptionUsageService, 'listProviders' | 'getProviderUsage'>,
+  provider: unknown,
+  options?: unknown
+): Promise<SubscriptionProviderUsageResult> {
+  if (typeof provider !== 'string' || !service.listProviders().includes(provider as SubscriptionUsageProviderId)) {
+    throw new Error('Subscription usage provider is not configured for a local harness');
+  }
+  const forceRefresh = Boolean(
+    options &&
+    typeof options === 'object' &&
+    (options as Record<string, unknown>).forceRefresh === true
+  );
+  return service.getProviderUsage(provider as SubscriptionUsageProviderId, { forceRefresh });
 }
 
 async function resolveBinaryInPath(binaryName: string, pathValue: string): Promise<string | null> {
@@ -393,6 +435,7 @@ async function resolveBinaryInPath(binaryName: string, pathValue: string): Promi
 
 export interface SubscriptionUsageServiceOptions {
   getCatalog: () => OperationalCatalog | null;
+  logger?: Logger;
   cacheTtlMs?: number;
   now?: () => number;
   pathValue?: string;
@@ -412,6 +455,7 @@ interface CacheEntry {
 
 export class SubscriptionUsageService {
   private readonly getCatalog: () => OperationalCatalog | null;
+  private readonly logger: Logger;
   private readonly cacheTtlMs: number;
   private readonly now: () => number;
   private readonly pathValue: string;
@@ -423,9 +467,11 @@ export class SubscriptionUsageService {
   private readonly hermesTimeoutMs: number;
   private readonly cache = new Map<SubscriptionUsageProviderId, CacheEntry>();
   private readonly inFlight = new Map<SubscriptionUsageProviderId, Promise<SubscriptionProviderUsageResult>>();
+  private readonly generation = new Map<SubscriptionUsageProviderId, number>();
 
   constructor(options: SubscriptionUsageServiceOptions) {
     this.getCatalog = options.getCatalog;
+    this.logger = options.logger ?? createLogger('SubscriptionUsageService');
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.now = options.now ?? (() => Date.now());
     this.pathValue = options.pathValue ?? process.env.PATH ?? '';
@@ -445,7 +491,7 @@ export class SubscriptionUsageService {
     provider: SubscriptionUsageProviderId,
     options?: { forceRefresh?: boolean }
   ): Promise<SubscriptionProviderUsageResult> {
-    const forceRefresh = Boolean(options?.forceRefresh);
+    const forceRefresh = options?.forceRefresh === true;
     const nowMs = this.now();
 
     if (!forceRefresh) {
@@ -461,7 +507,10 @@ export class SubscriptionUsageService {
       if (existing) return existing;
     }
 
-    const promise = this.fetchAndCache(provider).finally(() => {
+    const gen = (this.generation.get(provider) ?? 0) + 1;
+    this.generation.set(provider, gen);
+
+    const promise = this.fetchAndCache(provider, gen).finally(() => {
       if (this.inFlight.get(provider) === promise) {
         this.inFlight.delete(provider);
       }
@@ -470,22 +519,31 @@ export class SubscriptionUsageService {
     return promise;
   }
 
-  private async fetchAndCache(provider: SubscriptionUsageProviderId): Promise<SubscriptionProviderUsageResult> {
+  private async fetchAndCache(
+    provider: SubscriptionUsageProviderId,
+    gen: number
+  ): Promise<SubscriptionProviderUsageResult> {
     let data: SubscriptionProviderUsage;
     try {
       data = await this.fetchProvider(provider);
     } catch (err) {
+      this.logger.warn('Unexpected error fetching provider usage', {
+        provider,
+        reason: sanitizeUsageError(err),
+      });
       data = {
         provider,
         ok: false,
-        error: sanitizeUsageError(err),
+        error: 'invalid output',
         quotas: [],
       };
     }
 
     const checkedAtMs = this.now();
     const checkedAt = new Date(checkedAtMs).toISOString();
-    this.cache.set(provider, { data, checkedAt, checkedAtMs });
+    if (this.generation.get(provider) === gen) {
+      this.cache.set(provider, { data, checkedAt, checkedAtMs });
+    }
     return {
       ...data,
       checkedAt,
@@ -509,12 +567,13 @@ export class SubscriptionUsageService {
   private async fetchCodex(): Promise<SubscriptionProviderUsage> {
     const binary = await resolveBinaryInPath('codex', this.pathValue);
     if (!binary) {
-      return { provider: 'codex', ok: false, error: 'codex CLI not found in PATH', quotas: [] };
+      return { provider: 'codex', ok: false, error: 'not installed', quotas: [] };
     }
 
     return new Promise<SubscriptionProviderUsage>((resolve) => {
       const proc = spawn(binary, ['app-server', '--stdio'], {
         stdio: ['pipe', 'pipe', 'pipe'],
+        detached: true,
       });
 
       let settled = false;
@@ -525,25 +584,37 @@ export class SubscriptionUsageService {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        forceKillProcess(proc);
+        forceKillProcessTree(proc);
         resolve(result);
       };
 
       const timer = setTimeout(() => {
+        this.logger.warn('Codex usage query timed out', { provider: 'codex' });
         finish({
           provider: 'codex',
           ok: false,
-          error: 'timeout waiting for codex app-server',
+          error: 'timeout',
           quotas: [],
         });
       }, this.codexTimeoutMs);
       timer.unref?.();
 
       proc.on('error', (err) => {
+        this.logger.warn('Codex process error', { provider: 'codex', reason: sanitizeUsageError(err) });
         finish({
           provider: 'codex',
           ok: false,
-          error: sanitizeUsageError(err),
+          error: 'invalid output',
+          quotas: [],
+        });
+      });
+
+      proc.stdin?.on('error', (err) => {
+        this.logger.warn('Codex stdin error', { provider: 'codex', reason: sanitizeUsageError(err) });
+        finish({
+          provider: 'codex',
+          ok: false,
+          error: 'invalid output',
           quotas: [],
         });
       });
@@ -565,12 +636,16 @@ export class SubscriptionUsageService {
               const obj = JSON.parse(line) as Record<string, unknown>;
               if (obj.id === 2) {
                 if ('error' in obj && obj.error) {
+                  this.logger.warn('Codex JSON-RPC returned error', {
+                    provider: 'codex',
+                    reason: sanitizeUsageError(
+                      typeof obj.error === 'object' ? JSON.stringify(obj.error) : obj.error
+                    ),
+                  });
                   finish({
                     provider: 'codex',
                     ok: false,
-                    error: sanitizeUsageError(
-                      typeof obj.error === 'object' ? JSON.stringify(obj.error) : obj.error
-                    ),
+                    error: 'invalid output',
                     quotas: [],
                   });
                   return;
@@ -586,13 +661,19 @@ export class SubscriptionUsageService {
         }
       });
 
-      proc.on('close', () => {
+      proc.on('close', (code) => {
         if (!settled) {
-          const errText = stderrBuffer.trim() || 'codex app-server exited before returning usage';
+          if (stderrBuffer.trim()) {
+            this.logger.warn('Codex exited before returning usage', {
+              provider: 'codex',
+              code,
+              reason: sanitizeUsageError(stderrBuffer),
+            });
+          }
           finish({
             provider: 'codex',
             ok: false,
-            error: sanitizeUsageError(errText),
+            error: code !== null && code !== 0 ? `exited with code ${code}` : 'invalid output',
             quotas: [],
           });
         }
@@ -604,12 +685,22 @@ export class SubscriptionUsageService {
         { jsonrpc: '2.0', id: 2, method: 'account/rateLimits/read', params: {} },
       ];
       try {
-        proc.stdin?.write(`${messages.map((m) => JSON.stringify(m)).join('\n')}\n`);
+        if (proc.stdin && !proc.stdin.destroyed && proc.stdin.writable) {
+          proc.stdin.write(`${messages.map((m) => JSON.stringify(m)).join('\n')}\n`);
+        } else {
+          finish({
+            provider: 'codex',
+            ok: false,
+            error: 'invalid output',
+            quotas: [],
+          });
+        }
       } catch (err) {
+        this.logger.warn('Codex stdin write failed', { provider: 'codex', reason: sanitizeUsageError(err) });
         finish({
           provider: 'codex',
           ok: false,
-          error: sanitizeUsageError(err),
+          error: 'invalid output',
           quotas: [],
         });
       }
@@ -619,17 +710,18 @@ export class SubscriptionUsageService {
   private async fetchClaude(): Promise<SubscriptionProviderUsage> {
     const binary = await resolveBinaryInPath('claude', this.pathValue);
     if (!binary) {
-      return { provider: 'claude', ok: false, error: 'claude CLI not found in PATH', quotas: [] };
+      return { provider: 'claude', ok: false, error: 'not installed', quotas: [] };
     }
 
     let rawCreds: string;
     try {
       rawCreds = await readFile(this.credentialsPath, 'utf8');
-    } catch {
+    } catch (err) {
+      this.logger.warn('Claude credentials unreadable', { provider: 'claude', reason: sanitizeUsageError(err) });
       return {
         provider: 'claude',
         ok: false,
-        error: 'Claude credentials file not found or unreadable',
+        error: 'credentials missing',
         quotas: [],
       };
     }
@@ -640,11 +732,12 @@ export class SubscriptionUsageService {
       if (typeof parsed?.claudeAiOauth?.accessToken === 'string' && parsed.claudeAiOauth.accessToken.trim()) {
         token = parsed.claudeAiOauth.accessToken.trim();
       }
-    } catch {
+    } catch (err) {
+      this.logger.warn('Claude credentials invalid JSON', { provider: 'claude', reason: sanitizeUsageError(err) });
       return {
         provider: 'claude',
         ok: false,
-        error: 'Claude credentials file is invalid JSON',
+        error: 'credentials missing',
         quotas: [],
       };
     }
@@ -653,7 +746,7 @@ export class SubscriptionUsageService {
       return {
         provider: 'claude',
         ok: false,
-        error: 'claudeAiOauth.accessToken missing',
+        error: 'credentials missing',
         quotas: [],
       };
     }
@@ -670,6 +763,7 @@ export class SubscriptionUsageService {
       });
 
       if (!resp.ok) {
+        this.logger.warn('Claude usage API returned non-OK status', { provider: 'claude', status: resp.status });
         return {
           provider: 'claude',
           ok: false,
@@ -681,10 +775,13 @@ export class SubscriptionUsageService {
       const data = await resp.json();
       return parseClaudeUsagePayload(data, this.now());
     } catch (err) {
+      const isTimeout =
+        err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      this.logger.warn('Claude usage request failed', { provider: 'claude', reason: sanitizeUsageError(err) });
       return {
         provider: 'claude',
         ok: false,
-        error: sanitizeUsageError(err),
+        error: isTimeout ? 'timeout' : 'invalid output',
         quotas: [],
       };
     }
@@ -693,21 +790,21 @@ export class SubscriptionUsageService {
   private async fetchAgy(): Promise<SubscriptionProviderUsage> {
     const binary = await resolveBinaryInPath('agy', this.pathValue);
     if (!binary) {
-      return { provider: 'agy', ok: false, error: 'agy CLI not found in PATH', quotas: [] };
+      return { provider: 'agy', ok: false, error: 'not installed', quotas: [] };
     }
 
-    const res = await this.runCommand(binary, ['-p', '/usage'], this.agyTimeoutMs);
+    const res = await this.runCommand('agy', binary, ['-p', '/usage'], this.agyTimeoutMs);
     if (res.timedOut) {
-      return { provider: 'agy', ok: false, error: 'timeout waiting for agy -p /usage', quotas: [] };
+      return { provider: 'agy', ok: false, error: 'timeout', quotas: [] };
     }
     if (res.error) {
-      return { provider: 'agy', ok: false, error: sanitizeUsageError(res.error), quotas: [] };
+      return { provider: 'agy', ok: false, error: 'invalid output', quotas: [] };
     }
     if (res.exitCode !== 0) {
       return {
         provider: 'agy',
         ok: false,
-        error: sanitizeUsageError(res.stderr.trim() || res.stdout.trim() || `exit ${res.exitCode}`),
+        error: `exited with code ${res.exitCode ?? 'unknown'}`,
         quotas: [],
       };
     }
@@ -717,21 +814,21 @@ export class SubscriptionUsageService {
   private async fetchHermes(): Promise<SubscriptionProviderUsage> {
     const binary = await resolveBinaryInPath('hermes', this.pathValue);
     if (!binary) {
-      return { provider: 'hermes', ok: false, error: 'hermes CLI not found in PATH', quotas: [] };
+      return { provider: 'hermes', ok: false, error: 'not installed', quotas: [] };
     }
 
-    const res = await this.runCommand(binary, ['auth', 'list'], this.hermesTimeoutMs);
+    const res = await this.runCommand('hermes', binary, ['auth', 'list'], this.hermesTimeoutMs);
     if (res.timedOut) {
-      return { provider: 'hermes', ok: false, error: 'timeout waiting for hermes auth list', quotas: [] };
+      return { provider: 'hermes', ok: false, error: 'timeout', quotas: [] };
     }
     if (res.error) {
-      return { provider: 'hermes', ok: false, error: sanitizeUsageError(res.error), quotas: [] };
+      return { provider: 'hermes', ok: false, error: 'invalid output', quotas: [] };
     }
     if (res.exitCode !== 0) {
       return {
         provider: 'hermes',
         ok: false,
-        error: sanitizeUsageError(res.stderr.trim() || res.stdout.trim() || `exit ${res.exitCode}`),
+        error: `exited with code ${res.exitCode ?? 'unknown'}`,
         quotas: [],
       };
     }
@@ -739,6 +836,7 @@ export class SubscriptionUsageService {
   }
 
   private runCommand(
+    provider: SubscriptionUsageProviderId,
     binary: string,
     args: string[],
     timeoutMs: number
@@ -746,6 +844,7 @@ export class SubscriptionUsageService {
     return new Promise((resolve) => {
       const proc = spawn(binary, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true,
       });
 
       let settled = false;
@@ -756,16 +855,22 @@ export class SubscriptionUsageService {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (result.timedOut) {
+          forceKillProcessTree(proc);
+        } else {
+          destroyProcessStreams(proc);
+        }
         resolve(result);
       };
 
       const timer = setTimeout(() => {
-        forceKillProcess(proc);
+        this.logger.warn('Provider command timed out', { provider });
         finish({ stdout, stderr, exitCode: null, timedOut: true });
       }, timeoutMs);
       timer.unref?.();
 
       proc.on('error', (error) => {
+        this.logger.warn('Provider command error', { provider, reason: sanitizeUsageError(error) });
         finish({ stdout, stderr, exitCode: null, timedOut: false, error });
       });
 
@@ -780,6 +885,13 @@ export class SubscriptionUsageService {
       });
 
       proc.on('close', (exitCode) => {
+        if (exitCode !== 0 && stderr.trim()) {
+          this.logger.warn('Provider command exited with error', {
+            provider,
+            exitCode,
+            reason: sanitizeUsageError(stderr),
+          });
+        }
         finish({ stdout, stderr, exitCode, timedOut: false });
       });
     });

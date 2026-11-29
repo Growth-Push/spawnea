@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { OperationalCatalog } from '@spawnea/domain';
@@ -7,6 +7,7 @@ import {
   SubscriptionUsageService,
   formatResetTime,
   formatWindowLabel,
+  handleUsageGetProvider,
   listConfiguredLocalProviders,
   parseAgyUsageOutput,
   parseClaudeUsagePayload,
@@ -174,7 +175,7 @@ describe('subscription-usage-service parsers & helpers', () => {
 
     const emptyParsed = parseAgyUsageOutput('no valid rows\n', fixedNow);
     expect(emptyParsed.ok).toBe(false);
-    expect(emptyParsed.error).toContain('no quota rows parsed');
+    expect(emptyParsed.error).toBe('invalid output');
   });
 
   it('parses hermes auth list output without leaking credential ids', () => {
@@ -276,7 +277,262 @@ describe('SubscriptionUsageService caching & error isolation', () => {
 
     const res = await service.getProviderUsage('codex');
     expect(res.ok).toBe(false);
-    expect(res.error).toBe('codex CLI not found in PATH');
+    expect(res.error).toBe('not installed');
     expect(res.quotas).toEqual([]);
+  });
+
+  it('(A) handles codex closing stdin immediately without unhandled exception', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'spawnea-codex-stdin-'));
+    try {
+      const binDir = join(dir, 'bin');
+      const codexBin = join(binDir, 'codex');
+      const { mkdirSync, chmodSync } = await import('node:fs');
+      mkdirSync(binDir);
+      writeFileSync(
+        codexBin,
+        `#!${process.execPath}\nprocess.stdin.destroy();\nsetTimeout(() => process.exit(1), 50);\n`
+      );
+      chmodSync(codexBin, 0o755);
+
+      const service = new SubscriptionUsageService({
+        getCatalog: () => null,
+        pathValue: binDir,
+        codexTimeoutMs: 2_000,
+      });
+
+      const res = await service.getProviderUsage('codex');
+      expect(res.ok).toBe(false);
+      expect(['invalid output', 'exited with code 1']).toContain(res.error);
+      expect(res.quotas).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('(B) kills entire process tree including grandchild on timeout', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'spawnea-tree-kill-'));
+    const pidFile = join(dir, 'pids.txt');
+    let pids: number[] = [];
+    try {
+      const binDir = join(dir, 'bin');
+      const agyBin = join(binDir, 'agy');
+      const { mkdirSync, chmodSync } = await import('node:fs');
+      mkdirSync(binDir);
+      writeFileSync(
+        agyBin,
+        `#!${process.execPath}
+const { spawn } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+writeFileSync(${JSON.stringify(pidFile)}, process.pid + '\\n' + child.pid);
+setInterval(() => {}, 1000);
+`
+      );
+      chmodSync(agyBin, 0o755);
+
+      const service = new SubscriptionUsageService({
+        getCatalog: () => null,
+        pathValue: binDir,
+        agyTimeoutMs: 200,
+      });
+
+      const res = await service.getProviderUsage('agy');
+      expect(res.ok).toBe(false);
+      expect(res.error).toBe('timeout');
+
+      pids = readFileSync(pidFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => Number(line.trim()))
+        .filter((n) => Number.isFinite(n) && n > 0);
+      expect(pids.length).toBe(2);
+
+      const isAlive = (pid: number) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      const deadline = Date.now() + 2_500;
+      while (Date.now() < deadline && pids.some(isAlive)) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(pids.some(isAlive)).toBe(false);
+    } finally {
+      for (const pid of pids) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Already dead.
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('(C) prevents stale in-flight fetch from overwriting newer forceRefresh cache in both completion orders', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'spawnea-cache-race-'));
+    try {
+      const binDir = join(dir, 'bin');
+      const claudeBin = join(binDir, 'claude');
+      const credsPath = join(dir, 'creds.json');
+      const { mkdirSync, chmodSync } = await import('node:fs');
+      mkdirSync(binDir);
+      writeFileSync(claudeBin, '#!/bin/sh\nexit 0\n');
+      chmodSync(claudeBin, 0o755);
+      writeFileSync(credsPath, JSON.stringify({ claudeAiOauth: { accessToken: 'test-token-value' } }));
+
+      // Order 1: newer forceRefresh finishes FIRST, older in-flight finishes SECOND.
+      let resolveFirst!: (value: unknown) => void;
+      let resolveSecond!: (value: unknown) => void;
+      let callCount = 0;
+      const fetchMock = vi.fn().mockImplementation(() => {
+        callCount += 1;
+        if (callCount === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return new Promise((resolve) => {
+          resolveSecond = resolve;
+        });
+      });
+
+      const service = new SubscriptionUsageService({
+        getCatalog: () => null,
+        cacheTtlMs: 60_000,
+        pathValue: binDir,
+        credentialsPath: credsPath,
+        fetchFn: fetchMock as unknown as typeof fetch,
+      });
+
+      const p1 = service.getProviderUsage('claude');
+      await new Promise((r) => setTimeout(r, 10));
+      const p2 = service.getProviderUsage('claude', { forceRefresh: true });
+      await new Promise((r) => setTimeout(r, 10));
+
+      resolveSecond({
+        ok: true,
+        json: async () => ({ five_hour: { utilization: 10, resets_at: '2026-11-29T02:00:00Z' } }),
+      });
+      const r2 = await p2;
+      expect(r2.quotas[0]?.remainingPercent).toBe(90);
+
+      resolveFirst({
+        ok: true,
+        json: async () => ({ five_hour: { utilization: 80, resets_at: '2026-11-29T02:00:00Z' } }),
+      });
+      await p1;
+
+      const cachedAfterOrder1 = await service.getProviderUsage('claude');
+      expect(cachedAfterOrder1.fromCache).toBe(true);
+      expect(cachedAfterOrder1.quotas[0]?.remainingPercent).toBe(90);
+
+      // Order 2: older in-flight finishes FIRST, newer forceRefresh finishes SECOND.
+      callCount = 0;
+      const p3 = service.getProviderUsage('claude', { forceRefresh: true });
+      await new Promise((r) => setTimeout(r, 10));
+      const p4 = service.getProviderUsage('claude', { forceRefresh: true });
+      await new Promise((r) => setTimeout(r, 10));
+
+      resolveFirst({
+        ok: true,
+        json: async () => ({ five_hour: { utilization: 70, resets_at: '2026-11-29T02:00:00Z' } }),
+      });
+      await p3;
+
+      resolveSecond({
+        ok: true,
+        json: async () => ({ five_hour: { utilization: 5, resets_at: '2026-11-29T02:00:00Z' } }),
+      });
+      await p4;
+
+      const cachedAfterOrder2 = await service.getProviderUsage('claude');
+      expect(cachedAfterOrder2.fromCache).toBe(true);
+      expect(cachedAfterOrder2.quotas[0]?.remainingPercent).toBe(95);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('(D) validates configured provider and boolean forceRefresh in IPC handler', async () => {
+    const getProviderUsage = vi.fn().mockResolvedValue({
+      provider: 'codex',
+      ok: true,
+      quotas: [],
+      checkedAt: '2026-11-28T23:40:00.000Z',
+      fromCache: false,
+    });
+    const mockService = {
+      listProviders: () => ['codex'] as Array<'codex'>,
+      getProviderUsage,
+    };
+
+    await expect(handleUsageGetProvider(mockService, 'claude')).rejects.toThrow(
+      'Subscription usage provider is not configured for a local harness'
+    );
+    await expect(handleUsageGetProvider(mockService, 'unknown')).rejects.toThrow(
+      'Subscription usage provider is not configured for a local harness'
+    );
+
+    await handleUsageGetProvider(mockService, 'codex', { forceRefresh: 'yes' });
+    expect(getProviderUsage).toHaveBeenLastCalledWith('codex', { forceRefresh: false });
+
+    await handleUsageGetProvider(mockService, 'codex', { forceRefresh: true });
+    expect(getProviderUsage).toHaveBeenLastCalledWith('codex', { forceRefresh: true });
+  });
+
+  it('(E) returns fixed error messages without leaking stderr and maps invalid reset dates to null', async () => {
+    expect(formatResetTime('not-a-valid-date', Date.parse('2026-11-28T23:40:00.000Z'))).toEqual({
+      resetsAt: null,
+      resetsDisplay: '-',
+    });
+
+    const dir = mkdtempSync(join(tmpdir(), 'spawnea-err-fixed-'));
+    try {
+      const binDir = join(dir, 'bin');
+      const agyBin = join(binDir, 'agy');
+      const claudeBin = join(binDir, 'claude');
+      const { mkdirSync, chmodSync } = await import('node:fs');
+      mkdirSync(binDir);
+      writeFileSync(
+        agyBin,
+        '#!/bin/sh\necho "SENSITIVE_STDERR_SECRET_123" >&2\nexit 2\n'
+      );
+      chmodSync(agyBin, 0o755);
+      writeFileSync(claudeBin, '#!/bin/sh\nexit 0\n');
+      chmodSync(claudeBin, 0o755);
+
+      const warnSpy = vi.fn();
+      const service = new SubscriptionUsageService({
+        getCatalog: () => null,
+        pathValue: binDir,
+        credentialsPath: join(dir, 'missing-creds.json'),
+        logger: {
+          namespace: 'test',
+          minLevel: 'debug',
+          debug: vi.fn(),
+          info: vi.fn(),
+          warn: warnSpy,
+          error: vi.fn(),
+          child: vi.fn(),
+        },
+      });
+
+      const agyRes = await service.getProviderUsage('agy');
+      expect(agyRes.ok).toBe(false);
+      expect(agyRes.error).toBe('exited with code 2');
+      expect(agyRes.error).not.toContain('SENSITIVE_STDERR_SECRET_123');
+      expect(warnSpy).toHaveBeenCalled();
+
+      const claudeRes = await service.getProviderUsage('claude');
+      expect(claudeRes.ok).toBe(false);
+      expect(claudeRes.error).toBe('credentials missing');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

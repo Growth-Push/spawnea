@@ -38,7 +38,7 @@ import { MobileApiServer } from './mobile-api-server.js';
 import { isControlEnabled } from './control-config.js';
 import { getOriginalProcessPath, initializeProcessPath } from './process-path.js';
 import { getCliPathStatus, installCliInPath } from './cli-path-installer.js';
-import { SubscriptionUsageService } from './subscription-usage-service.js';
+import { SubscriptionUsageService, handleUsageGetProvider } from './subscription-usage-service.js';
 import { parseProfileFromArgs, initializeActiveCatalogPath, resolveSpawneaUserDataPath } from './product-paths.js';
 import { resolveDesktopRuntimePaths } from './runtime-paths.js';
 import {
@@ -576,12 +576,9 @@ function registerIpcHandlers(
     getCatalog: () => catManager.getActiveCatalog(),
   });
   ipcMain.handle('usage:listProviders', async () => usageService.listProviders());
-  ipcMain.handle('usage:getProvider', async (_event, provider: unknown, options?: { forceRefresh?: boolean }) => {
-    if (provider !== 'codex' && provider !== 'claude' && provider !== 'agy' && provider !== 'hermes') {
-      throw new Error('Invalid subscription usage provider');
-    }
-    return usageService.getProviderUsage(provider, options);
-  });
+  ipcMain.handle('usage:getProvider', async (_event, provider: unknown, options?: unknown) =>
+    handleUsageGetProvider(usageService, provider, options)
+  );
 
   // Session Lifecycle & Status Supervision
   ipcMain.handle('sessions:list', async () => repos.sessions.findAll());
