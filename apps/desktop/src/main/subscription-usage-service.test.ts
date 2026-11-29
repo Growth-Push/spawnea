@@ -179,11 +179,11 @@ describe('subscription-usage-service parsers & helpers', () => {
     expect(emptyParsed.error).toBe('invalid output');
   });
 
-  it('parses hermes auth list output without leaking credential ids, including custom pools and spaced labels', () => {
+  it('parses hermes auth list output without leaking credential ids, including custom pools, spaced labels, and failure statuses', () => {
     const stdout = [
       'openai-codex (2 credentials):',
-      '  #1  device_code          oauth   id=390733 priority=0 device_code',
-      '  #2  Work account         oauth   id=99ae19 priority=1 device_code ←',
+      '  #1  device_code          oauth   id=390733 priority=0 device_code rate-limited (429) (2h 10m left)',
+      '  #2  Work account         oauth   id=99ae19 priority=1 device_code auth failed (401) ←',
       'custom:together.ai (1 credentials):',
       '  #1  Together key         api_key id=ab12cd priority=0',
     ].join('\n');
@@ -198,8 +198,8 @@ describe('subscription-usage-service parsers & helpers', () => {
           pool: 'openai-codex',
           credentialCount: 2,
           credentials: [
-            { label: 'device_code', authType: 'oauth', priority: 0 },
-            { label: 'Work account', authType: 'oauth', priority: 1, active: true },
+            { label: 'device_code', authType: 'oauth', priority: 0, status: 'rate-limited' },
+            { label: 'Work account', authType: 'oauth', priority: 1, active: true, status: 'auth failed' },
           ],
         },
         {
@@ -641,7 +641,7 @@ rl.on('line', (line) => {
   if (step === 0 && msg.id === 1 && msg.method === 'initialize') {
     step = 1;
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }) + '\\n');
-  } else if (step === 1 && msg.method === 'notifications/initialized') {
+  } else if (step === 1 && msg.method === 'initialized') {
     step = 2;
   } else if (step === 2 && msg.id === 2 && msg.method === 'account/rateLimits/read') {
     process.stdout.write(JSON.stringify({

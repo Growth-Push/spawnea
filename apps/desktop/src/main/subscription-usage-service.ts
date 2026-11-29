@@ -352,11 +352,9 @@ export function parseHermesAuthListOutput(stdout: string): SubscriptionProviderU
 
       const priorityMatch = /\bpriority=(-?\d+)/i.exec(afterId || withoutMarker);
       const priority = priorityMatch ? Number(priorityMatch[1]) : undefined;
-      const trailing = (afterId || withoutMarker)
-        .replace(/\bpriority=-?\d+/gi, '')
-        .split(/\s+/)
-        .filter(Boolean);
-      const statusHint = trailing.find((t) => /exhausted|cooldown|expired|error|ok/i.test(t));
+      const trailingStr = (afterId || withoutMarker).replace(/\bpriority=-?\d+/gi, ' ').trim();
+      const phraseMatch = /\b(rate-limited|auth failed|exhausted|cooldown|expired|error|ok)\b/i.exec(trailingStr);
+      const statusHint = phraseMatch ? phraseMatch[1].toLowerCase() : undefined;
 
       const entry: HermesCredentialEntry = {
         label,
@@ -744,7 +742,7 @@ export class SubscriptionUsageService {
                 }
                 initializedSent = true;
                 writeMessages([
-                  { jsonrpc: '2.0', method: 'notifications/initialized' },
+                  { jsonrpc: '2.0', method: 'initialized' },
                   { jsonrpc: '2.0', id: 2, method: 'account/rateLimits/read', params: {} },
                 ]);
               } else if (obj.id === 2) {

@@ -1466,6 +1466,7 @@ export function App(): React.JSX.Element {
     handleTabChange,
     isBlockingOverlayOpen,
     isCreateModalOpen,
+    isUsageModalOpen,
     isDashboardOpen,
     restoreWorkspaceFocus,
   ]);
