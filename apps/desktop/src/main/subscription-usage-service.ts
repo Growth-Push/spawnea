@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import {
   createLogger,
   maskSensitiveString,
@@ -127,8 +127,8 @@ export function listConfiguredLocalProviders(catalog: OperationalCatalog | null)
 
 export function resolveConfiguredLocalProviderCommands(
   catalog: OperationalCatalog | null
-): Map<SubscriptionUsageProviderId, string> {
-  const providers = new Map<SubscriptionUsageProviderId, string>();
+): Map<SubscriptionUsageProviderId, string[]> {
+  const providers = new Map<SubscriptionUsageProviderId, string[]>();
   if (!catalog) return providers;
 
   for (const host of Object.values(catalog.hosts)) {
@@ -138,8 +138,12 @@ export function resolveConfiguredLocalProviderCommands(
       const executable = normalizeHarnessExecutable(harness.command);
       if (Object.hasOwn(EXECUTABLE_TO_PROVIDER, executable)) {
         const provider = EXECUTABLE_TO_PROVIDER[executable];
-        if (!providers.has(provider)) {
-          providers.set(provider, harness.command.trim());
+        const cmd = harness.command.trim();
+        const existing = providers.get(provider);
+        if (!existing) {
+          providers.set(provider, [cmd]);
+        } else if (!existing.includes(cmd)) {
+          existing.push(cmd);
         }
       }
     }
@@ -174,9 +178,8 @@ export function parseCodexRateLimitsResult(
       const win = entry[slot];
       if (!win || typeof win !== 'object') continue;
       const winObj = win as Record<string, unknown>;
-      if (winObj.usedPercent === null || winObj.usedPercent === undefined) continue;
-      const used = Number(winObj.usedPercent);
-      if (!Number.isFinite(used)) continue;
+      if (typeof winObj.usedPercent !== 'number' || !Number.isFinite(winObj.usedPercent)) continue;
+      const used = winObj.usedPercent;
       const remainingPercent = Math.max(0, round1(100 - used));
       const usedPercent = round1(used);
       const { resetsAt, resetsDisplay } = formatResetTime(
@@ -227,9 +230,8 @@ export function parseClaudeUsagePayload(
     const entry = obj[key];
     if (!entry || typeof entry !== 'object') continue;
     const entryObj = entry as Record<string, unknown>;
-    if (entryObj.utilization === null || entryObj.utilization === undefined) continue;
-    const used = Number(entryObj.utilization);
-    if (!Number.isFinite(used)) continue;
+    if (typeof entryObj.utilization !== 'number' || !Number.isFinite(entryObj.utilization)) continue;
+    const used = entryObj.utilization;
 
     const remainingPercent = Math.max(0, round1(100 - used));
     const usedPercent = round1(used);
@@ -510,7 +512,10 @@ export class SubscriptionUsageService {
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     this.now = options.now ?? (() => Date.now());
     this.pathValue = options.pathValue ?? process.env.PATH ?? '';
-    this.credentialsPath = options.credentialsPath ?? join(homedir(), '.claude', '.credentials.json');
+    const claudeConfigDir = process.env.CLAUDE_CONFIG_DIR?.trim()
+      ? resolve(process.env.CLAUDE_CONFIG_DIR.trim())
+      : join(homedir(), '.claude');
+    this.credentialsPath = options.credentialsPath ?? join(claudeConfigDir, '.credentials.json');
     this.fetchFn = options.fetchFn ?? fetch;
     this.codexTimeoutMs = options.codexTimeoutMs ?? CODEX_TIMEOUT_MS;
     this.claudeTimeoutMs = options.claudeTimeoutMs ?? CLAUDE_TIMEOUT_MS;
@@ -527,7 +532,7 @@ export class SubscriptionUsageService {
     options?: { forceRefresh?: boolean }
   ): Promise<SubscriptionProviderUsageResult> {
     const forceRefresh = options?.forceRefresh === true;
-    const configuredCommand = this.getConfiguredCommand(provider);
+    const configuredCommand = this.getConfiguredCommandKey(provider);
     const nowMs = this.now();
 
     if (!forceRefresh) {
@@ -601,12 +606,22 @@ export class SubscriptionUsageService {
     }
   }
 
-  private getConfiguredCommand(provider: SubscriptionUsageProviderId): string {
-    return resolveConfiguredLocalProviderCommands(this.getCatalog()).get(provider) ?? provider;
+  private getConfiguredCommandKey(provider: SubscriptionUsageProviderId): string {
+    const candidates = resolveConfiguredLocalProviderCommands(this.getCatalog()).get(provider);
+    return candidates && candidates.length > 0 ? candidates.join('\0') : provider;
+  }
+
+  private async resolveProviderBinary(provider: SubscriptionUsageProviderId): Promise<string | null> {
+    const candidates = resolveConfiguredLocalProviderCommands(this.getCatalog()).get(provider) ?? [provider];
+    for (const candidate of candidates) {
+      const resolved = await resolveBinaryInPath(candidate, this.pathValue);
+      if (resolved) return resolved;
+    }
+    return null;
   }
 
   private async fetchCodex(): Promise<SubscriptionProviderUsage> {
-    const binary = await resolveBinaryInPath(this.getConfiguredCommand('codex'), this.pathValue);
+    const binary = await this.resolveProviderBinary('codex');
     if (!binary) {
       return { provider: 'codex', ok: false, error: 'not installed', quotas: [] };
     }
@@ -761,11 +776,10 @@ export class SubscriptionUsageService {
 
       proc.on('close', (code) => {
         if (!settled) {
-          if (stderrBuffer.trim()) {
+          if (code !== null && code !== 0) {
             this.logger.warn('Codex exited before returning usage', {
               provider: 'codex',
               code,
-              reason: sanitizeUsageError(stderrBuffer),
             });
           }
           finish({
@@ -784,7 +798,7 @@ export class SubscriptionUsageService {
   }
 
   private async fetchClaude(): Promise<SubscriptionProviderUsage> {
-    const binary = await resolveBinaryInPath(this.getConfiguredCommand('claude'), this.pathValue);
+    const binary = await this.resolveProviderBinary('claude');
     if (!binary) {
       return { provider: 'claude', ok: false, error: 'not installed', quotas: [] };
     }
@@ -864,7 +878,7 @@ export class SubscriptionUsageService {
   }
 
   private async fetchAgy(): Promise<SubscriptionProviderUsage> {
-    const binary = await resolveBinaryInPath(this.getConfiguredCommand('agy'), this.pathValue);
+    const binary = await this.resolveProviderBinary('agy');
     if (!binary) {
       return { provider: 'agy', ok: false, error: 'not installed', quotas: [] };
     }
@@ -888,7 +902,7 @@ export class SubscriptionUsageService {
   }
 
   private async fetchHermes(): Promise<SubscriptionProviderUsage> {
-    const binary = await resolveBinaryInPath(this.getConfiguredCommand('hermes'), this.pathValue);
+    const binary = await this.resolveProviderBinary('hermes');
     if (!binary) {
       return { provider: 'hermes', ok: false, error: 'not installed', quotas: [] };
     }
@@ -974,11 +988,10 @@ export class SubscriptionUsageService {
       });
 
       proc.on('close', (exitCode) => {
-        if (exitCode !== 0 && stderr.trim()) {
+        if (exitCode !== 0) {
           this.logger.warn('Provider command exited with error', {
             provider,
             exitCode,
-            reason: sanitizeUsageError(stderr),
           });
         }
         finish({ stdout, stderr, exitCode, timedOut: false });

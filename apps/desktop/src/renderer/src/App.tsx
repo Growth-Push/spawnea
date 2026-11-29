@@ -163,6 +163,7 @@ export function App(): React.JSX.Element {
   const [createdProject, setCreatedProject] = useState<{ serverId: string; projectId: string } | null>(null);
   const [isLocalDiscoveryOpen, setIsLocalDiscoveryOpen] = useState(false);
   const [isUsageModalOpen, setIsUsageModalOpen] = useState(false);
+  const handleCloseUsageModal = useCallback(() => setIsUsageModalOpen(false), []);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [isAdoptModalOpen, setIsAdoptModalOpen] = useState(false);
   const [sessionToStop, setSessionToStop] = useState<Session | null>(null);
@@ -1798,7 +1799,7 @@ export function App(): React.JSX.Element {
       <SubscriptionUsageModal
         isOpen={isUsageModalOpen}
         uiZoom={uiZoom}
-        onClose={() => setIsUsageModalOpen(false)}
+        onClose={handleCloseUsageModal}
       />
 
       {settingsError && (

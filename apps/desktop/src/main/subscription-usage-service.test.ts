@@ -655,8 +655,7 @@ rl.on('line', (line) => {
           },
         },
       },
-    }) + '\\n');
-    process.exit(0);
+    }) + '\\n', () => rl.close());
   }
 });
 `
@@ -673,6 +672,45 @@ rl.on('line', (line) => {
       expect(res.ok).toBe(true);
       expect(res.plan).toBe('plus');
       expect(res.quotas[0]?.remainingPercent).toBe(75);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to second configured executable when first candidate is missing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'spawnea-fallback-exec-'));
+    try {
+      const validAgy = join(dir, 'agy');
+      const { chmodSync } = await import('node:fs');
+      writeFileSync(
+        validAgy,
+        '#!/bin/sh\nprintf \'%s\\t%s\\t%s\\t%s\\n\' \'Gemini Models\' \'Weekly Limit Remaining\' \'65%\' \'2026-12-03T09:01:21Z\'\n'
+      );
+      chmodSync(validAgy, 0o755);
+
+      const catalog: OperationalCatalog = {
+        version: 1,
+        hosts: {
+          local: {
+            id: 'local',
+            name: 'Local',
+            enabled: true,
+            projects: {},
+            harnesses: {
+              agy_missing: { id: 'agy_missing', name: 'Agy Missing', command: join(dir, 'missing-dir', 'agy'), args: [], enabled: true },
+              agy_valid: { id: 'agy_valid', name: 'Agy Valid', command: validAgy, args: [], enabled: true },
+            },
+          },
+        },
+      };
+
+      const service = new SubscriptionUsageService({
+        getCatalog: () => catalog,
+        pathValue: '',
+      });
+      const res = await service.getProviderUsage('agy');
+      expect(res.ok).toBe(true);
+      expect(res.quotas[0]?.remainingPercent).toBe(65);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
