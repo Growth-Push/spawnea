@@ -41,6 +41,8 @@ import type {
   ControlFinalizationRequest,
   ControlAgentContextSnapshot,
   ControlGetTurnResult,
+  SubscriptionUsageProviderId,
+  SubscriptionProviderUsageResult,
 } from '@spawnea/domain';
 
 const releaseSmokeApi = process.env.SPAWNEA_RELEASE_SMOKE === '1'
@@ -371,6 +373,15 @@ export const api = {
     ipcRenderer.on('host:healthUpdated', handler);
     return () => ipcRenderer.removeListener('host:healthUpdated', handler);
   },
+  // Subscription Usage
+  listUsageProviders: (): Promise<SubscriptionUsageProviderId[]> =>
+    ipcRenderer.invoke('usage:listProviders'),
+  getProviderUsage: (
+    provider: SubscriptionUsageProviderId,
+    options?: { forceRefresh?: boolean }
+  ): Promise<SubscriptionProviderUsageResult> =>
+    ipcRenderer.invoke('usage:getProvider', provider, options),
+
   onHostsHealthChanged: (callback: (healthMap: Record<string, HostHealthResult>) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, healthMap: Record<string, HostHealthResult>) => {
       callback(healthMap);

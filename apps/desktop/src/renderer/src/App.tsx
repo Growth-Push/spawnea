@@ -37,6 +37,7 @@ import { StateRulesErrorBanner } from './components/StateRulesErrorBanner';
 import { QuickSwitcherModal } from './components/QuickSwitcherModal';
 import { NewProjectModal } from './components/NewProjectModal';
 import { LocalDiscoveryModal } from './components/LocalDiscoveryModal';
+import { SubscriptionUsageModal } from './components/SubscriptionUsageModal';
 import { ControlFinalizationModal } from './components/ControlFinalizationModal';
 import { AgentSetupModal } from './components/AgentSetupModal';
 import { spawneaSessionTabKey } from './product-storage';
@@ -161,6 +162,8 @@ export function App(): React.JSX.Element {
   const [newProjectInitialServerId, setNewProjectInitialServerId] = useState<string | undefined>();
   const [createdProject, setCreatedProject] = useState<{ serverId: string; projectId: string } | null>(null);
   const [isLocalDiscoveryOpen, setIsLocalDiscoveryOpen] = useState(false);
+  const [isUsageModalOpen, setIsUsageModalOpen] = useState(false);
+  const handleCloseUsageModal = useCallback(() => setIsUsageModalOpen(false), []);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [isAdoptModalOpen, setIsAdoptModalOpen] = useState(false);
   const [sessionToStop, setSessionToStop] = useState<Session | null>(null);
@@ -208,6 +211,7 @@ export function App(): React.JSX.Element {
       fired = true;
       if (frame !== undefined) focusFramesRef.current.delete(frame);
       if (!appActiveRef.current || typeof window === 'undefined' || typeof document === 'undefined') return;
+      if (document.querySelector('[data-testid="subscription-usage-modal"]')) return;
       window.dispatchEvent(new Event('resize'));
       window.dispatchEvent(new CustomEvent('spawnea:focus-terminal'));
       const activeEl = (document.querySelector('.xterm-helper-textarea') ||
@@ -1289,6 +1293,7 @@ export function App(): React.JSX.Element {
     isQuickSwitcherOpen ||
     isNewProjectModalOpen ||
     isLocalDiscoveryOpen ||
+    isUsageModalOpen ||
     isAdoptModalOpen ||
     isFeedbackModalOpen ||
     isAgentSetupOpen ||
@@ -1326,6 +1331,9 @@ export function App(): React.JSX.Element {
 
       // 1. Quick Switcher: Ctrl+P / Cmd+P / Ctrl+K / Cmd+K
       if (isCtrl && !e.shiftKey && !e.altKey && (e.key === 'p' || e.key === 'P' || e.key === 'k' || e.key === 'K')) {
+        if (isUsageModalOpen) {
+          return;
+        }
         e.preventDefault();
         e.stopPropagation();
         setIsQuickSwitcherOpen((prev) => !prev);
@@ -1346,6 +1354,9 @@ export function App(): React.JSX.Element {
 
       // 3. Tab Navigation: Alt+1..6
       if (e.altKey && !isCtrl && !e.shiftKey) {
+        if (isUsageModalOpen) {
+          return;
+        }
         const tabKeyMap: Record<string, WorkspaceTabType> = {
           '1': 'terminal',
           '2': 'files',
@@ -1368,7 +1379,7 @@ export function App(): React.JSX.Element {
       if ((e.key === 'b' || e.key === 'B') && e.shiftKey && !e.altKey) {
         e.preventDefault();
         e.stopPropagation();
-        setIsSidebarCollapsed((prev) => !prev);
+        if (!isUsageModalOpen) setIsSidebarCollapsed((prev) => !prev);
         return;
       }
 
@@ -1456,6 +1467,7 @@ export function App(): React.JSX.Element {
     handleTabChange,
     isBlockingOverlayOpen,
     isCreateModalOpen,
+    isUsageModalOpen,
     isDashboardOpen,
     restoreWorkspaceFocus,
   ]);
@@ -1575,6 +1587,7 @@ export function App(): React.JSX.Element {
           setIsNewProjectModalOpen(true);
         }}
         onOpenLocalDiscovery={() => setIsLocalDiscoveryOpen(true)}
+        onOpenUsageModal={() => setIsUsageModalOpen(true)}
         onOpenAgentSetup={() => setIsAgentSetupOpen(true)}
         onOpenSettings={() => { void handleOpenSettings(); }}
         onOpenAdoptModal={() => setIsAdoptModalOpen(true)}
@@ -1783,6 +1796,11 @@ export function App(): React.JSX.Element {
         catalog={catalog}
         onClose={() => setIsLocalDiscoveryOpen(false)}
         onApplied={handleLocalDiscoveryApplied}
+      />
+
+      <SubscriptionUsageModal
+        isOpen={isUsageModalOpen && controlFinalizationRequests.length === 0}
+        onClose={handleCloseUsageModal}
       />
 
       {settingsError && (
