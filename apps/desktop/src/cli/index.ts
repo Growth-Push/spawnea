@@ -47,6 +47,7 @@ COMMANDS:
     --parent <id>               Parent session ID (defaults to $SPAWNEA_SESSION_ID)
     --task "<description>"      Task description (required)
     [--agent <id>]              Harness (defaults to parent harness)
+    [--model <id>]              Exact model ID (omit for harness default)
     [--origin-issue <url>]      Optional originating GitHub issue URL
     [--workspace <type>]        Workspace: same-project | new-worktree (default: same-project)
     [--branch <branch>]         Base git branch on origin for new-worktree
