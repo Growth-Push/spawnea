@@ -16,6 +16,7 @@ export interface CreateTmuxSessionOptions {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  observation?: { sessionId: string; harness: string };
   tmuxOptions?: Record<string, string | number | boolean>;
   tmuxCommands?: string[][];
   logger?: Logger;
@@ -48,6 +49,17 @@ export interface PaneInspectionResult {
   panePid?: number;
   paneCurrentCommand?: string;
   paneDead: boolean;
+}
+
+const LAUNCH_OBSERVATION_OPTION = '@spawnea-launch-observation';
+
+export interface TmuxPaneScreen {
+  command: string;
+  cursorRow: number;
+  cursorColumn?: number;
+  historySize?: number;
+  alternateScreen: boolean;
+  lines: string[];
 }
 
 export interface DeadPaneInfo {
@@ -241,11 +253,21 @@ export class TmuxManager {
       environmentVariableCount: envEntries.length,
     });
 
-    // Send command literals to tmux session followed by Enter
-    // Using -l sends the exact characters without extra shell quoting layers
-    const sendCmd = `tmux send-keys -t ${escapeShellArg(sessionName)} -l -- ${escapeShellArg(fullCommand)}`;
-    const sendResult = await host.execute(sendCmd);
-    await host.execute(`tmux send-keys -t ${escapeShellArg(sessionName)} Enter`);
+    // Pin the same pane for the launch and later observation. If discovery fails,
+    // retain the configured launch behavior and leave its screen unobservable.
+    const launchPane = options.observation
+      ? await this.identifyLaunchPane(host, sessionName).catch(() => undefined)
+      : undefined;
+    const launchTarget = escapeShellArg(launchPane?.id ?? sessionName);
+    const sendResult = await host.execute(`tmux send-keys -t ${launchTarget} -l -- ${escapeShellArg(fullCommand)}`);
+    const enterResult = await host.execute(`tmux send-keys -t ${launchTarget} Enter`);
+    if (launchPane && options.observation && sendResult.exitCode === 0 && enterResult.exitCode === 0) {
+      const marker = `${options.observation.sessionId}:${launchPane.pid}:${options.observation.harness}`;
+      await host.execute(
+        `tmux set-option -p -t ${launchTarget} ${LAUNCH_OBSERVATION_OPTION} ${escapeShellArg(marker)}`,
+        { timeoutMs: 5000 },
+      ).catch(() => undefined);
+    }
 
     if (sendResult.exitCode !== 0) {
       this.logger.warn('Warning: failed to send initial harness command to tmux session', {
@@ -481,6 +503,55 @@ export class TmuxManager {
       .map((value) => Number(value))
       .filter((value) => Number.isSafeInteger(value) && value >= 0)
       .sort((a, b) => a - b)[0];
+  }
+
+  private async identifyLaunchPane(host: HostAdapter, sessionName: string): Promise<{ id: string; pid: string } | undefined> {
+    const target = escapeShellArg(`=${sessionName}:`);
+    const result = await host.execute(
+      `tmux display-message -p -t ${target} '#{session_name}:::#{pane_id}:::#{pane_pid}'`,
+      { timeoutMs: 5000 },
+    );
+    const [name, id, pid] = result.stdout.trimEnd().split(':::');
+    if (result.exitCode !== 0 || name !== sessionName || !/^%\d+$/.test(id) || !/^[1-9]\d*$/.test(pid)) return undefined;
+    return { id, pid };
+  }
+
+  /** Capture a live screen only while the original launch pane still belongs to this session. */
+  async capturePaneScreen(host: HostAdapter, sessionName: string, sessionId: string): Promise<(TmuxPaneScreen & { harness: string }) | undefined> {
+    if (!/^[a-zA-Z0-9_.-]+$/.test(sessionName)) return undefined;
+    const paneFormat = `#{session_name}:::#{pane_id}:::#{pane_pid}:::#{${LAUNCH_OBSERVATION_OPTION}}`;
+    const windows = await host.execute(
+      `tmux list-panes -s -t ${escapeShellArg(`=${sessionName}:`)} -F ${escapeShellArg(paneFormat)}`,
+      { timeoutMs: 5000 },
+    );
+    if (windows.exitCode !== 0) return undefined;
+    const ownedPanes = windows.stdout.split('\n').map((line) => line.split(':::')).filter(([name, paneId, pid, marker]) => {
+      const match = marker?.match(/^([a-zA-Z0-9_-]+):([1-9]\d*):([a-zA-Z0-9_.-]+)$/);
+      return name === sessionName && /^%\d+$/.test(paneId) && match?.[1] === sessionId && match[2] === pid;
+    });
+    if (ownedPanes.length !== 1) return undefined;
+    const [, launchPane, launchPid, launchMarker] = ownedPanes[0];
+    const target = escapeShellArg(launchPane);
+    const format = `${paneFormat}:::#{pane_current_command}:::#{pane_dead}:::#{cursor_y}:::#{alternate_on}:::#{cursor_x}:::#{history_size}`;
+    const ownerMatches = `#{==:#{${LAUNCH_OBSERVATION_OPTION}},${launchMarker}}`;
+    const paneMatches = `#{&&:#{==:#{pane_pid},${launchPid}},${ownerMatches}}`;
+    const guard = `#{&&:#{==:#{session_name},${sessionName}},${paneMatches}}`;
+    const capture = escapeShellArg(`capture-pane -p -t ${target}`);
+    const result = await host.execute(
+      `tmux display-message -p -t ${target} ${escapeShellArg(format)} \\; if-shell -F -t ${target} ${escapeShellArg(guard)} ${capture}`,
+      { timeoutMs: 5000 },
+    );
+    if (result.exitCode !== 0) return undefined;
+    const [metadata, ...lines] = result.stdout.split('\n');
+    const [name, paneId, pid, marker, command, dead, cursorRow, alternateScreen, cursorColumn, historySize] = metadata.split(':::');
+    const [,, harness] = launchMarker.split(':');
+    if (name !== sessionName || paneId !== launchPane || marker !== launchMarker || pid !== launchPid
+      || !command || dead !== '0' || !/^\d+$/.test(cursorRow) || !/^[01]$/.test(alternateScreen)) return undefined;
+    return {
+      harness, command, cursorRow: Number(cursorRow), alternateScreen: alternateScreen === '1', lines,
+      cursorColumn: /^\d+$/.test(cursorColumn) ? Number(cursorColumn) : undefined,
+      historySize: /^\d+$/.test(historySize) ? Number(historySize) : undefined,
+    };
   }
 
   /**

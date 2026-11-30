@@ -364,6 +364,27 @@ ${profile ? `      ${profile.id}:
     expect(context?.harness.args).toEqual(['--session-id', session.agentSessionId!]);
   });
 
+  it('persists the generated Claude session ID instead of a flag-shaped name after a literal --', async () => {
+    const args = ['--append-system-prompt', '--', '--name', '--session-id=label'];
+    await enableManagedWorktrees({ id: 'claude-review', command: 'claude', args });
+    const agentId = 'dev-workstation:claude-review';
+    await repos.agents.save({ id: agentId, name: 'Claude review', harness: 'claude', command: 'claude' });
+    const session = await sessionManager.createSession({
+      serverId: 'dev-workstation',
+      projectId: 'dev-workstation:spawnea',
+      agentId,
+      task: 'Local Claude task',
+    });
+
+    const id = session.agentSessionId;
+    expect(id).toMatch(/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i);
+    expect((await repos.sessions.findById(session.id))?.agentSessionId).toBe(id);
+    expect(await contextStore.load(session.id)).toMatchObject({
+      agentSessionId: id,
+      harness: { args: [...args, '--session-id', id] },
+    });
+  });
+
   it('retrieves session history through getSessionHistory delegating to SessionHistoryService', async () => {
     const session = await sessionManager.createSession({
       serverId: 'dev-workstation',
@@ -546,7 +567,95 @@ ${profile ? `      ${profile.id}:
       },
     );
 
-    it.each(['agy', 'antigravity', 'opencode', 'shell'])(
+    it('rejects an invalid effort before preparing the root workspace', async () => {
+      const commandsBefore = [...mockHost.executedCommands];
+      await expect(sessionManager.createSession({ ...input, effort: 'invalid' })).rejects.toThrow('Invalid effort');
+      expect(mockHost.executedCommands).toEqual(commandsBefore);
+      expect(await repos.sessions.findAll()).toEqual([]);
+      expect(await contextStore.list()).toEqual([]);
+    });
+
+    it('rejects an invalid child effort before preparing a worktree or allocating a child alias', async () => {
+      const parent = await sessionManager.createSession({ ...input, useWorktree: false });
+      const allocateAlias = vi.spyOn(repos.sessions, 'allocateChildAlias');
+      const commandsBefore = [...mockHost.executedCommands];
+      try {
+        await expect(sessionManager.createChildSession({
+          parentSessionId: parent.id, task: 'Invalid child', workspace: 'new-worktree', effort: 'invalid',
+        })).rejects.toThrow('Invalid effort');
+        expect(allocateAlias).not.toHaveBeenCalled();
+        expect(mockHost.executedCommands).toEqual(commandsBefore);
+        expect((await repos.sessions.findAll()).map((session) => session.id)).toEqual([parent.id]);
+        expect((await contextStore.list()).map((context) => context.sessionId)).toEqual([parent.id]);
+      } finally {
+        allocateAlias.mockRestore();
+      }
+    });
+
+    it('uses the launch-time catalog alias to observe a wrapped child', async () => {
+      const profile = { id: 'codex', command: 'example-wrapper', args: [] };
+      await enableManagedWorktrees(profile);
+      const agentId = `dev-workstation:${profile.id}`;
+      const catalogAgent = catManager.getFlatLists().agents.find((agent) => agent.id === agentId)!;
+      expect(catalogAgent.harness).toBe('example-wrapper');
+      await repos.agents.save(catalogAgent);
+      const launch = vi.spyOn(TmuxManager.prototype, 'createPersistentSession');
+      const capture = vi.spyOn(TmuxManager.prototype, 'capturePaneScreen').mockResolvedValue({
+        harness: 'codex', command: 'codex', alternateScreen: false, cursorRow: 0,
+        lines: ['› Ask Codex to do anything', '', 'GPT-6.2-Sol medium', '? for shortcuts'],
+      });
+      try {
+        const root = await sessionManager.createSession({ ...input, agentId, useWorktree: false });
+        expect(launch).toHaveBeenLastCalledWith(expect.objectContaining({
+          observation: { sessionId: root.id, harness: 'example-wrapper' },
+        }));
+        const child = await sessionManager.createChildSession({
+          parentSessionId: root.id, task: 'Wrapped child', workspace: 'same-project', model: 'gpt-6.2-sol', effort: 'medium',
+        });
+        expect(launch).toHaveBeenLastCalledWith(expect.objectContaining({
+          args: ['-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort=medium'],
+          observation: { sessionId: child.id, harness: 'codex' },
+        }));
+        const local = new LocalHostAdapter({ serverId: child.serverId });
+        const resolveHost = vi.spyOn(sessionManager, 'getHostAdapter').mockResolvedValue(local);
+        try {
+          await expect(sessionManager.observeHarnessSelection(child)).resolves.toEqual({
+            effectiveModel: 'GPT-6.2-Sol', effectiveEffort: 'medium',
+          });
+          expect(capture).toHaveBeenCalledWith(local, child.tmuxSessionName, child.id);
+          capture.mockClear();
+          await expect(sessionManager.observeHarnessSelection({ ...child, isExternal: true })).resolves.toEqual({});
+          expect(capture).not.toHaveBeenCalled();
+        } finally {
+          resolveHost.mockRestore();
+        }
+      } finally {
+        launch.mockRestore();
+        capture.mockRestore();
+      }
+    });
+
+    it('keeps status capture away from a cached SSH adapter after the server record becomes local', async () => {
+      const started = await sessionManager.createSession({ ...input, useWorktree: false });
+      const serverId = 'previously-remote';
+      await repos.servers.save({ id: serverId, name: 'Old remote host', host: 'example.invalid', sshPort: 22, enabled: true });
+      const observer = new SessionManager({
+        repositories: repos, catalogManager: catManager, contextStore, ptyBroker,
+      });
+      try {
+        const cached = await observer.getHostAdapter(serverId);
+        expect(cached).toBeInstanceOf(SSHHostAdapter);
+        const execute = vi.spyOn(cached, 'execute').mockRejectedValue(new Error('Unexpected SSH query'));
+        await repos.servers.save({ id: serverId, name: 'Local host', host: 'localhost', sshPort: 22, enabled: true });
+        expect(await observer.getHostAdapter(serverId)).toBe(cached);
+        await expect(observer.observeHarnessSelection({ ...started, serverId })).resolves.toEqual({});
+        expect(execute).not.toHaveBeenCalled();
+      } finally {
+        await observer.dispose();
+      }
+    });
+
+    it.each(['antigravity', 'opencode', 'shell'])(
       'rejects unsupported %s root override directly without resources', async (harness) => {
         await enableManagedWorktrees();
         const agentId = `dev-workstation:${harness}`;
@@ -560,7 +669,7 @@ ${profile ? `      ${profile.id}:
       await expectResourceFreeRejection('dev-workstation:codex', 'Literal.v1:Exact_ID', 'does not support explicit model selection');
     });
 
-    it.each(['claude', 'codex', 'hermes'])(
+    it.each(['claude', 'codex', 'hermes', 'agy'])(
       'permits a literal %s root override in the same creation-capable fixture', async (harness) => {
         await enableManagedWorktrees();
         const agentId = `dev-workstation:${harness}`;
@@ -574,7 +683,7 @@ ${profile ? `      ${profile.id}:
         expect(context?.requestedModel).toBe(model);
         const expectedArgs = harness === 'claude'
           ? ['--model', model, '--session-id', context?.agentSessionId ?? '']
-          : ['-m', model];
+          : [harness === 'agy' ? '--model' : '-m', model];
         expect(context?.harness.args).toEqual(expectedArgs);
         expect(mockHost.executedCommands.some(({ command }) => command.includes('git worktree add -b'))).toBe(true);
         expect(mockHost.executedCommands.some(({ command }) => command.includes('tmux new-session'))).toBe(true);
@@ -1040,10 +1149,15 @@ hosts:
     expect(restored.find((candidate) => candidate.id === session.id)?.name).toBe('Auth follow-up');
   });
 
-  it.each([undefined, 'Literal.v1:Org/Model_ID'])('preserves requested model %j when restoring a missing database row from context', async (model) => {
+  it.each([
+    [undefined, undefined],
+    ['Literal.v1:Org/Model_ID', undefined],
+    [undefined, 'medium'],
+    ['Literal.v1:Org/Model_ID', 'high'],
+  ])('restores requested model %j and effort %j from context after restart', async (model, effort) => {
     const created = await sessionManager.createSession({
       serverId: 'dev-workstation', projectId: 'dev-workstation:spawnea',
-      agentId: 'dev-workstation:claude', task: 'Restore model metadata', model,
+      agentId: 'dev-workstation:claude', task: 'Restore selection metadata', model, effort,
     });
     expect((await contextStore.load(created.id))?.requestedModel).toBe(model);
     await repos.sessions.delete(created.id);
@@ -1058,6 +1172,8 @@ hosts:
     expect(restored).toHaveLength(1);
     expect(restored[0]).toMatchObject({ id: created.id, tmuxSessionName: created.tmuxSessionName });
     expect(restored[0].requestedModel).toBe(model);
+    expect(restored[0].requestedEffort).toBe(effort);
+    expect((await repos.sessions.findById(created.id))?.requestedEffort).toBe(effort);
     expect((await repos.sessions.findById(created.id))?.requestedModel).toBe(model);
     expect((await contextStore.load(created.id))?.requestedModel).toBe(model);
     expect(mockHost.sessions.has(created.tmuxSessionName)).toBe(true);

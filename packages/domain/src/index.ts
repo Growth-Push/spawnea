@@ -274,6 +274,7 @@ export interface Session {
   creationSource?: SessionCreationSource;
   /** Requested model only; this is not effective-model telemetry. */
   requestedModel?: string;
+  requestedEffort?: string;
   isExternal?: boolean;
   savedTopology?: SessionTopologySnapshot;
   agentSessionId?: string;

@@ -13,18 +13,21 @@ The product treats **persistent `tmux` sessions** as the execution surface, whil
 4. **Strict Process & Layer Isolation:** The Electron renderer is pure presentation (React UI). All filesystem, SSH, SQLite, PTY, and child process logic lives exclusively in the Electron Main process behind typed IPC boundaries.
 5. **Multi-Agent TDD Baseline:** Because the codebase is developed by AI coding agents, all domain logic, state machines, database models, and adapter contracts are covered by automated unit/contract tests to prevent regressions.
 
-Per-root model selection remains a harness-neutral creation concern. The UI and the control
-CLI pass an optional exact `model` value to the main
-process; `SessionManager` persists it as `requestedModel` and the
-`HarnessLaunchRegistry` maps it to native flags (`-m` for Hermes/Codex or
-`--model` for Claude). Supported executables determine model capability even when
-catalog IDs name custom profiles. Unknown wrappers do not gain root model
-capability from their profile ID or display name. The UI and control/launch
-boundaries share executable normalization and model-ID validation in the domain
-package. An omitted value preserves profile defaults.
-The persisted value is a request record, not effective-model telemetry;
-context-to-database recovery preserves that value, and legacy sessions keep an
-absent value rather than receiving an inferred model.
+Per-session launch choices pass through the CLI and control API to
+`SessionManager`. The launch registry translates optional model and effort
+overrides into harness-native arguments. Each omitted option preserves the
+profile's behavior. Root model capability follows the executable, including
+when a catalog profile has a custom ID. Children also retain the existing
+harness aliases for configured wrappers.
+
+SQLite and session context files retain only the explicit requests as
+`requestedModel` and `requestedEffort`. Legacy records can omit either field.
+The detailed control status separately observes the current foreground
+harness pane on a local host. A pane-local tmux option records the launch
+identity and pane process at launch, so status can reject a replacement pane
+and use the same harness adapter as creation. The observation reads live UI
+chrome without sending input or using scrollback, and it is never saved for
+replay.
 
 ---
 

@@ -5,6 +5,7 @@ const ROOT_MODEL_FLAGS: Readonly<Record<string, '-m' | '--model'>> = {
   claude: '--model',
   'claude-code': '--model',
   hermes: '-m',
+  agy: '--model',
 };
 
 export function normalizeHarnessExecutable(command: string): string {

@@ -116,7 +116,7 @@ by a client that speaks the protocol above:
 ### Root session creation
 
 `spawnea_create_session` takes `projectId` and `task`, and optionally `agentId`,
-`serverId`, `baseBranch`, `useWorktree`, `clientRequestId`, and `model`. IDs come
+`serverId`, `baseBranch`, `useWorktree`, `clientRequestId`, `model`, and `effort`. IDs come
 from `spawnea_catalog`. `task` becomes the recorded task and display name; it is
 not typed into the harness terminal. Exact retries with the same
 `clientRequestId` and input return the original session with `replayed: true`
@@ -124,22 +124,28 @@ and do not launch another tmux session or worktree; reusing an ID with different
 input is a conflict. Request records live in memory for the lifetime of the
 desktop process.
 
-`model` is an exact requested model ID, validated for identifier syntax and
-harness capability before resources are created. The native launch adapter maps
-it to `-m` (Hermes, Codex) or `--model` (Claude), replacing any model flag in the
-profile's own arguments. Capability belongs to the executable, so custom profile
-IDs wrapping a supported executable work, while unknown wrapper executables are
-rejected. The value records the requested choice; it is not an assertion about
-the effective model or account access. Omission means the harness default and is
-preserved as omission across restarts. Sessions created before this field existed
-remain unrecorded and are shown as "Harness default / not recorded".
+Model and effort can be supplied independently. Model accepts an ID or alias
+understood by the harness, including Hermes provider-qualified IDs. An explicit
+override replaces the corresponding launch argument in the profile. The
+supported executables and their native flags are listed in the
+[CLI reference](cli.md#model-and-effort). Invalid levels, unsupported overrides
+and conflicting agy model/effort pairs are rejected before creating a session
+or worktree.
+
+`spawnea_status` returns `requestedModel` and `requestedEffort` when those
+choices were recorded explicitly. Local sessions can also return
+`effectiveModel` and `effectiveEffort` from the current native panel. Effective
+fields are independent, may differ from the request, and may use the
+harness's display label. An absent field means the value is unconfirmed.
+Status reads live data on each call. Old records keep their existing optional
+fields, and restart recovery preserves recorded choices.
 
 ### Child creation
 
 `spawnea_create_child_session` takes `parentSession`, `task`, and optionally
 `name`, `workspace` (`same-project` or `new-worktree`), `agentId`, `serverId`,
-`projectId`, `model`, `initialPrompt`, `baseBranch`, and `clientRequestId`. Without `agentId`,
-the child inherits the parent's harness; an unavailable harness fails
+`projectId`, `model`, `effort`, `initialPrompt`, `baseBranch`, and `clientRequestId`. Without `agentId`,
+the child inherits the parent's harness profile; an unavailable harness fails
 explicitly and is never replaced silently. Children cannot create
 grandchildren. A different-host child requires `serverId`, `projectId`, and
 `workspace: "new-worktree"`. For `workspace: "new-worktree"`, the child defaults

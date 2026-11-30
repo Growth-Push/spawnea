@@ -517,6 +517,54 @@ describe('AgentControlService', () => {
     expect(createdCount).toBe(1);
   });
 
+  it('replays the same root effort and rejects a changed effort for the same ID', async () => {
+    const request = {
+      clientRequestId: 'root-effort', serverId: 'host-1', projectId: 'project-1', agentId: 'agent-1',
+      task: 'Root effort', effort: 'medium',
+    };
+    const first = await service.createRootSession(request, { allowRemoteHost: true });
+    await expect(service.createRootSession(request, { allowRemoteHost: true }))
+      .resolves.toMatchObject({ sessionId: first.sessionId, replayed: true });
+    await expect(service.createRootSession({ ...request, effort: 'high' }, { allowRemoteHost: true }))
+      .rejects.toThrow('different root request');
+    expect(sessionManager.createSession).toHaveBeenCalledOnce();
+    expect(sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ effort: 'medium' }), 'control');
+  });
+
+  it.each([
+    { agentId: 'local-1:agy', configured: true, expectedEffort: 'high', conflictingEffort: 'medium' },
+    { agentId: 'agy', configured: false, expectedEffort: 'medium', conflictingEffort: 'high' },
+  ])('validates agy root overrides using catalog precedence for $agentId', async ({
+    agentId, configured, expectedEffort, conflictingEffort,
+  }) => {
+    await repositories.servers.save({ id: 'local-1', name: 'Local', host: 'localhost', sshPort: 22, enabled: true });
+    await repositories.projects.save({
+      id: 'local-project', serverId: 'local-1', name: 'Local project', rootPath: '/repo', baseBranch: 'main',
+    });
+    await repositories.agents.save({
+      id: agentId, name: 'agy', harness: 'agy', command: 'agy', argsTemplate: ['--model', 'example-medium'],
+    });
+    const catalog = localCatalog();
+    if (configured) {
+      catalog.hosts['local-1'].harnesses.agy = {
+        id: 'agy', name: 'agy', command: 'agy', args: ['--model', 'example-high'], enabled: true,
+      };
+    }
+    service = new AgentControlService({
+      repositories, sessionManager: sessionManager as unknown as SessionManager,
+      logger: createLogger('AgentControlServiceTest'), getActiveCatalog: () => catalog,
+    });
+    const request = {
+      clientRequestId: 'agy-root', serverId: 'local-1', projectId: 'local-project', agentId, task: 'Root effort',
+    };
+    await expect(service.createRootSession({ ...request, effort: conflictingEffort }))
+      .rejects.toThrow(`model ID fixes effort to '${expectedEffort}'`);
+    expect(sessionManager.createSession).not.toHaveBeenCalled();
+    await expect(service.createRootSession({ ...request, effort: expectedEffort }))
+      .resolves.toMatchObject({ sessionCreated: true });
+    expect(sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ effort: expectedEffort }), 'control');
+  });
+
   it('rejects invalid and unsupported root models before calling the session manager', async () => {
     await expect(service.createRootSession({
       clientRequestId: 'invalid-model-root', serverId: 'host-1', projectId: 'project-1', agentId: 'agent-1',
@@ -524,16 +572,16 @@ describe('AgentControlService', () => {
     }, { allowRemoteHost: true })).rejects.toThrow('safe model identifier');
     expect(sessionManager.createSession).not.toHaveBeenCalled();
 
-    await repositories.agents.save({ id: 'agy-root', name: 'AGY', harness: 'agy', command: 'agy' });
+    await repositories.agents.save({ id: 'unsupported-root', name: 'OpenCode', harness: 'opencode', command: 'opencode' });
     await expect(service.createRootSession({
-      clientRequestId: 'unsupported-model-root', serverId: 'host-1', projectId: 'project-1', agentId: 'agy-root',
+      clientRequestId: 'unsupported-model-root', serverId: 'host-1', projectId: 'project-1', agentId: 'unsupported-root',
       task: 'Reject unsupported model', model: 'valid-model',
-    }, { allowRemoteHost: true })).rejects.toThrow("Harness 'agy' does not support explicit model selection");
+    }, { allowRemoteHost: true })).rejects.toThrow("Harness 'opencode' does not support explicit model selection");
     expect(sessionManager.createSession).not.toHaveBeenCalled();
   });
 
   it.each([
-    { harness: 'codex', command: 'agy', supported: false },
+    { harness: 'codex', command: 'agy', supported: true },
     { harness: 'claude', command: 'example-wrapper', supported: false },
     { harness: 'review-profile', command: '/opt/agents/claude.exe', supported: true },
   ])('validates root capability from $command rather than $harness', async ({ harness, command, supported }) => {
@@ -604,6 +652,35 @@ describe('AgentControlService', () => {
     expect(sessionManager.createSession.mock.calls[1][1]).toBe('control');
     await expect(service.createSessions({ ...request, sessions: [request.sessions[0]] }))
       .rejects.toThrow('different payload');
+  });
+
+  it('preflights every batch selection before launching any valid item', async () => {
+    await repositories.agents.save({
+      id: 'agy', name: 'agy', harness: 'agy', command: 'agy', argsTemplate: ['--model', 'example-high'],
+    });
+    const getActiveCatalog = vi.fn(() => null);
+    service = new AgentControlService({
+      repositories, sessionManager: sessionManager as unknown as SessionManager,
+      logger: createLogger('AgentControlServiceTest'), getActiveCatalog,
+    });
+    const item = { serverId: 'host-1', projectId: 'project-1', agentId: 'agy', task: 'Root effort' };
+    const result = await service.createSessions({
+      correlationId: 'batch-efforts',
+      sessions: [
+        { ...item, clientRequestId: 'valid', effort: 'high' },
+        { ...item, clientRequestId: 'conflicting', effort: 'medium' },
+      ],
+    });
+    expect(result.results).toEqual([
+      expect.objectContaining({ clientRequestId: 'valid', success: true }),
+      expect.objectContaining({
+        clientRequestId: 'conflicting', success: false,
+        error: expect.objectContaining({ message: expect.stringContaining("model ID fixes effort to 'high'") }),
+      }),
+    ]);
+    expect(getActiveCatalog.mock.invocationCallOrder[1])
+      .toBeLessThan(sessionManager.createSession.mock.invocationCallOrder[0]);
+    expect(sessionManager.createSession).toHaveBeenCalledOnce();
   });
 
   it('renames through SessionManager and reports whether the renderer was notified', async () => {
@@ -811,12 +888,15 @@ describe('AgentControlService', () => {
         parentSession: 'existing',
         task: 'Review changes',
         workspace: 'same-project' as const,
+        effort: 'medium',
       };
       const first = await service.createChildSession(request);
       const replay = await service.createChildSession(request);
 
       expect(replay).toMatchObject({ sessionId: first.sessionId, replayed: true });
-      expect(sessionManager.createChildSession).toHaveBeenCalledTimes(1);
+      await expect(service.createChildSession({ ...request, effort: 'high' })).rejects.toThrow('different child request');
+      expect(sessionManager.createChildSession).toHaveBeenCalledOnce();
+      expect(sessionManager.createChildSession).toHaveBeenCalledWith(expect.objectContaining({ effort: 'medium' }), 'control');
     });
 
     it('lists sessions including parentSessionId and childAlias metadata', async () => {

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -334,7 +334,31 @@ describe('Domain Repositories & Logging Integration', () => {
       expect(count()).toBe(1);
     });
 
-    it('persists an explicit requested model and preserves legacy omission on reopen', async () => {
+    it('preserves a concurrent effort update when an existing session is saved without effort', async () => {
+      const input = {
+        id: 'sess-concurrent', name: 'Original name', serverId: 'srv-1', projectId: 'proj-1', agentId: 'agent-1',
+        task: 'Save session', worktreePath: '/repo', branch: 'main', tmuxSessionName: 'concurrent', status: 'idle' as const,
+      };
+      await repos.sessions.save({ ...input, requestedEffort: 'medium', requestedModel: 'literal-model.v1' });
+      const findById = repos.sessions.findById.bind(repos.sessions);
+      const lookup = vi.spyOn(repos.sessions, 'findById').mockImplementationOnce(async (id) => {
+        const stale = await findById(id);
+        await repos.sessions.update(id, { requestedEffort: 'high' });
+        return stale;
+      });
+      try {
+        expect(await repos.sessions.save({ ...input, name: 'Updated name' })).toMatchObject({
+          requestedModel: 'literal-model.v1', requestedEffort: 'high', name: 'Updated name',
+        });
+        expect(await repos.sessions.save({ ...input, requestedEffort: 'low' })).toMatchObject({
+          requestedModel: 'literal-model.v1', requestedEffort: 'low',
+        });
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+
+    it('persists requested selections and preserves legacy omission on reopen', async () => {
       conn.close();
       const directory = await mkdtemp(join(tmpdir(), 'spawnea-db-model-'));
       const databasePath = join(directory, 'sessions.sqlite');
@@ -346,9 +370,9 @@ describe('Domain Repositories & Logging Integration', () => {
       const now = new Date();
       const saved = await fileRepos.sessions.save({
         id: 'sess-model', name: 'Model Session', serverId: 'srv-1', projectId: 'proj-1', agentId: 'agent-1',
-        task: 'Persist model', worktreePath: '/tmp/model-worktree', branch: 'model-branch', tmuxSessionName: 'model-session', status: 'starting', requestedModel: 'literal-model.v1', createdAt: now, lastActivityAt: now,
+        task: 'Persist model', worktreePath: '/tmp/model-worktree', branch: 'model-branch', tmuxSessionName: 'model-session', status: 'starting', requestedModel: 'literal-model.v1', requestedEffort: 'high', createdAt: now, lastActivityAt: now,
       });
-      expect(saved.requestedModel).toBe('literal-model.v1');
+      expect(saved).toMatchObject({ requestedModel: 'literal-model.v1', requestedEffort: 'high' });
       expect((await fileRepos.sessions.findById('sess-model'))?.requestedModel).toBe('literal-model.v1');
 
       const legacy = await fileRepos.sessions.save({
@@ -360,8 +384,9 @@ describe('Domain Repositories & Logging Integration', () => {
       const reopenedConn = createDatabase({ path: databasePath });
       conn = reopenedConn;
       const reopenedRepos = createRepositories(reopenedConn.db, { logger: createLogger('reopened-file-db-test') });
-      expect((await reopenedRepos.sessions.findById('sess-model'))?.requestedModel).toBe('literal-model.v1');
+      expect(await reopenedRepos.sessions.findById('sess-model')).toMatchObject({ requestedModel: 'literal-model.v1', requestedEffort: 'high' });
       expect((await reopenedRepos.sessions.findById('sess-legacy'))?.requestedModel).toBeUndefined();
+      expect((await reopenedRepos.sessions.findById('sess-legacy'))?.requestedEffort).toBeUndefined();
       await rm(directory, { recursive: true, force: true });
     });
 

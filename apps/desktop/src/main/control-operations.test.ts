@@ -78,6 +78,47 @@ describe('Spawnea control operations contract', () => {
     );
   });
 
+  it('reports requested and currently observed values independently on each status call', async () => {
+    const session = { id: 'status-session', name: 'Status', requestedModel: 'sonnet', requestedEffort: 'medium' };
+    const observeHarnessSelection = vi.fn()
+      .mockResolvedValueOnce({ effectiveModel: 'sonnet', effectiveEffort: 'medium' })
+      .mockResolvedValueOnce({ effectiveModel: 'Sonnet 5.5', effectiveEffort: 'high' })
+      .mockResolvedValueOnce({ effectiveEffort: 'high' })
+      .mockResolvedValueOnce({});
+    const client = await connect({
+      getState: vi.fn().mockResolvedValue({ apiVersion: 'v1', sessions: [session] }),
+      observeHarnessSelection,
+    });
+    for (const effective of [
+      { effectiveModel: 'sonnet', effectiveEffort: 'medium' },
+      { effectiveModel: 'Sonnet 5.5', effectiveEffort: 'high' },
+      { effectiveEffort: 'high' },
+      {},
+    ]) {
+      const result = await client.callTool({ name: 'spawnea_status', arguments: { sessionId: 'status-sess' } });
+      expect(JSON.parse(JSON.stringify(result.structuredContent))).toEqual({
+        apiVersion: 'v1', session: { ...session, ...effective },
+      });
+    }
+    expect(observeHarnessSelection).toHaveBeenCalledTimes(4);
+    expect(observeHarnessSelection).toHaveBeenCalledWith(session.id);
+  });
+
+  it('passes effort without requiring a model in either creation operation', async () => {
+    const createRoot = vi.fn().mockResolvedValue({ sessionId: 'root' });
+    const root = await connectRootModelTool(createRoot);
+    const request = { projectId: 'project', agentId: 'codex', task: 'Root', effort: 'medium' };
+    expect((await root.callTool({ name: 'spawnea_create_session', arguments: request })).isError).toBe(false);
+    expect(createRoot).toHaveBeenCalledWith(expect.objectContaining({ model: undefined, effort: 'medium' }), expect.anything());
+    const createChildSession = vi.fn().mockResolvedValue({ sessionId: 'child' });
+    const child = await connect({ createChildSession });
+    expect((await child.callTool({
+      name: 'spawnea_create_child_session',
+      arguments: { parentSession: 'root', task: 'Child', effort: 'high' },
+    })).isError).toBe(false);
+    expect(createChildSession).toHaveBeenCalledWith(expect.objectContaining({ effort: 'high' }));
+  });
+
   it('forwards an independent originating issue through root and child operations', async () => {
     const originIssueUrl = 'https://github.com/example/other/issues/42';
     const createRoot = vi.fn().mockResolvedValue({ sessionId: 'root' });

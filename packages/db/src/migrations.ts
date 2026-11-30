@@ -229,6 +229,10 @@ export const MIGRATIONS: Migration[] = [
         ON session_turn_requests(accepted_at);
     `,
   },
+  {
+    name: '0014_add_requested_effort',
+    sql: 'ALTER TABLE sessions ADD COLUMN requested_effort TEXT;',
+  },
 ];
 
 export function runMigrations(sqlite: Database.Database, migrations: Migration[] = MIGRATIONS): {

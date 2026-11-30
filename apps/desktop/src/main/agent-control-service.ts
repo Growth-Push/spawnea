@@ -1,11 +1,9 @@
+import { HarnessLaunchRegistry, resolveHarnessLaunchProfile } from './harness-launch-registry.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Repositories } from '@spawnea/db';
 import {
   MAX_PERSISTED_TURN_OUTPUT_BYTES,
   SPAWNEA_CONTROL_API_VERSION,
-  getRootModelFlag,
-  MODEL_ID_PATTERN,
-  normalizeHarnessExecutable,
   truncateUtf8Head,
   truncateUtf8Tail,
   utf8ByteLength,
@@ -155,6 +153,7 @@ export interface ScopedAgentControlService {
   closeChildSession(sessionId: string, force?: boolean): Promise<{ apiVersion: typeof SPAWNEA_CONTROL_API_VERSION; sessionId: string; removed: boolean }>;
   preflightIntegration(sessionId: string): ReturnType<SessionManager['preflightIntegration']>;
   getState(): Promise<ControlStateSnapshot>;
+  observeHarnessSelection(sessionId: string): Promise<Pick<ControlSessionView, 'effectiveModel' | 'effectiveEffort'>>;
   createSessions(request: ControlCreateSessionsRequest): Promise<ControlCreateSessionsResult>;
   inspectWorktree(sessionId: string): Promise<ControlWorktreeInspectionResult>;
   renameSession(request: ControlRenameSessionRequest): Promise<ControlRenameSessionResult>;
@@ -202,6 +201,7 @@ function isLocalControlHost(server: Server): boolean {
 }
 
 export class AgentControlService {
+  private readonly harnessLaunchRegistry = new HarnessLaunchRegistry();
   private readonly repos: Repositories;
   private readonly sessionManager: SessionManager;
   private readonly logger: Logger;
@@ -412,6 +412,10 @@ export class AgentControlService {
           availableHarnesses,
           recentErrors: [],
         };
+      },
+      observeHarnessSelection: async (sessionId) => {
+        await resolveInScope(sessionId, true);
+        return this.observeHarnessSelection(sessionId);
       },
       createSessions: async () => {
         throw new Error('Batch session creation is not available through scoped control');
@@ -661,12 +665,26 @@ export class AgentControlService {
       status: session.status,
       creationSource: session.creationSource ?? 'ui',
       requestedModel: session.requestedModel,
+      requestedEffort: session.requestedEffort,
       originIssueUrl: session.originIssueUrl,
       active,
       activeTab: active ? this.uiState.activeTab : undefined,
       createdAt: toIso(session.createdAt),
       lastActivityAt: toIso(session.lastActivityAt),
     };
+  }
+
+  async observeHarnessSelection(sessionId: string): Promise<Pick<ControlSessionView, 'effectiveModel' | 'effectiveEffort'>> {
+    const session = await this.repos.sessions.findById(sessionId);
+    if (!session) return {};
+    const host = await this.repos.servers.findById(session.serverId);
+    if (!host?.enabled || !isLocalControlHost(host)) return {};
+    try {
+      return await this.sessionManager.observeHarnessSelection(session);
+    } catch {
+      // Status remains available when the live panel cannot be inspected.
+      return {};
+    }
   }
 
   async getState(): Promise<ControlStateSnapshot> {
@@ -863,16 +881,13 @@ export class AgentControlService {
         throw new Error(`Harness '${request.agentId}' is not available on host '${host.id}'`);
       }
     }
-    if (request.model !== undefined) {
-      if (!MODEL_ID_PATTERN.test(request.model)) {
-        throw new Error('Model must contain only safe model identifier characters and cannot start with a dash');
-      }
-      const command = harness?.command || '';
-      const identity = normalizeHarnessExecutable(command);
-      if (!getRootModelFlag(command)) {
-        throw new Error(`Harness '${identity || request.agentId}' does not support explicit model selection`);
-      }
-    }
+    this.validateRootSelection(request, harness);
+  }
+
+  private validateRootSelection(request: ControlCreateSessionRequest, harness: Agent | null | undefined): void {
+    const catalogHost = this.getActiveCatalog?.()?.hosts[request.serverId];
+    const { command, identity, args } = resolveHarnessLaunchProfile(catalogHost, request.agentId, harness);
+    this.harnessLaunchRegistry.withSelection(command, identity, args, request.model, false, request.effort);
   }
 
   async createRootSession(
@@ -889,6 +904,7 @@ export class AgentControlService {
       useWorktree: request.useWorktree,
       worktreePath: request.worktreePath,
       model: request.model,
+      effort: request.effort,
     });
     const cached = this.rootResults.get(request.clientRequestId);
     if (cached) {
@@ -918,6 +934,7 @@ export class AgentControlService {
           useWorktree: request.useWorktree,
           worktreePath: request.worktreePath,
           model: request.model,
+          effort: request.effort,
         }, 'control');
         const result: ControlCreateSessionResult = {
           apiVersion: SPAWNEA_CONTROL_API_VERSION,
@@ -953,9 +970,17 @@ export class AgentControlService {
       return { ...cached.result, replayed: true };
     }
 
+    const preflight = await Promise.allSettled(request.sessions.map(async (item) => {
+      if (item.model === undefined && item.effort === undefined) return;
+      const harness = await this.repos.agents.findById(item.agentId);
+      this.validateRootSelection(item, harness);
+    }));
+
     const results: ControlCreateSessionsResult['results'] = [];
-    for (const item of request.sessions) {
+    for (const [index, item] of request.sessions.entries()) {
       try {
+        const selection = preflight[index];
+        if (selection.status === 'rejected') throw selection.reason;
         const session = await this.sessionManager.createSession({
           serverId: item.serverId,
           projectId: item.projectId,
@@ -966,6 +991,7 @@ export class AgentControlService {
           useWorktree: item.useWorktree,
           worktreePath: item.worktreePath,
           model: item.model,
+          effort: item.effort,
         }, 'control');
         results.push({
           clientRequestId: item.clientRequestId,
@@ -1060,6 +1086,7 @@ export class AgentControlService {
           serverId: request.serverId,
           projectId: request.projectId,
           model: request.model,
+          effort: request.effort,
           baseBranch: request.baseBranch,
         },
         'control',

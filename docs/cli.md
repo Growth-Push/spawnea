@@ -30,9 +30,22 @@ spawnea status sess-123
 spawnea status sess-123 --json
 ```
 
-Status labels the recorded model as requested, not effective. If no model choice
-was recorded, human-readable status shows `Harness default / not recorded`;
-JSON preserves the absent field for historical records.
+JSON status includes `requestedModel` and `requestedEffort` when explicitly
+recorded. It can also include `effectiveModel` and `effectiveEffort`, read
+independently from the current native panel of a local session. Effective
+values can use display names and can change during the session. An omitted
+effective field means the value is unconfirmed. Codex can show a versioned
+model with effort in its live footer or provide explicitly labeled fields.
+Bare names and unrecognized custom widgets remain unconfirmed. A custom
+widget that imitates the combined model-and-effort text can look identical
+in the terminal capture. Hermes can show
+a model on its live status bar while exposing effort only through the
+interactive `/reasoning` command. Claude Code can supply either field through
+its live status line or through a fresh, recognizable startup panel. Its
+composer effort badge can confirm effort independently. An undisplayed field
+stays unconfirmed when the startup frame can no longer be verified. Status observes
+the original launch pane. Adopted, recreated, and older panes without a launch
+marker leave the effective fields unconfirmed.
 
 ### `spawnea session create --project <project-id> --task "<description>" [options]`
 Creates a new independent root session.
@@ -41,7 +54,8 @@ Options:
 - `--project <id>`: Target project ID (required)
 - `--task "<description>"`: Task description (required)
 - `--agent <id>`: Harness identifier (e.g. `codex`, `local:codex`)
-- `--model <id>`: Exact requested model ID for Hermes, Codex, or Claude; omit to use the configured harness default
+- `--model <id>`: Model ID or harness alias for Codex, Claude, agy, or Hermes
+- `--effort <level>`: Reasoning effort for this invocation
 - `--server <id>`: Host server (default: `local`)
 - `--branch <branch>`: Base git branch
 - `--no-worktree`: Do not create an isolated managed worktree
@@ -54,18 +68,8 @@ Options:
 - `--parent <id>`: Parent session ID (defaults to `$SPAWNEA_SESSION_ID` if set)
 - `--task "<description>"`: Subtask description (required)
 - `--agent <id>`: Harness identifier (defaults to parent's harness)
-- `--model <id>`: Exact model ID for a supported child harness (Codex, Hermes, Claude Code, or Antigravity/agy). Omit for the harness default. If the parent's harness does not support explicit model IDs, use `--agent` to select a supported harness. Passed as the harness's model flag (`-m` for Codex and Hermes, `--model` for Claude Code and agy).
-  Hermes releases that support startup qualifiers (e.g. v2026.9.21) accept
-  `<provider>:<model>` for built-in providers and `custom:<slug>:<model>` for named custom providers.
-  For a custom provider keyed as `relay` in Hermes, use `custom:relay:<model>`.
-  Before using a qualifier, check the selected harness's `args` in the active
-  [Spawnea configuration](./install-and-configure.md#configuration-the-operational-catalog)
-  and its active Hermes profile for conflicting provider or endpoint settings.
-  For these qualified IDs, choose a harness whose `args` omit the Hermes
-  `--provider` flag. If the harness pins `--provider`, use an unqualified
-  model ID accepted by that provider.
-  The Hermes launch argument `--base-url` and the active Hermes profile's
-  `model.base_url` can also affect provider routing.
+- `--model <id>`: Model ID or alias understood by the chosen harness
+- `--effort <level>`: Reasoning effort for this invocation
 - `--workspace <type>`: `same-project` (shared directory) or `new-worktree` (isolated git worktree)
 - `--branch <branch>`: Explicit base branch on origin; requires `--workspace new-worktree` and overrides the project's configured base branch.
 - `--name <title>`: Display title for the child session
@@ -97,6 +101,39 @@ named `origin/topic`. Primary checkouts and local base branches stay unchanged.
 Remote-only bases support inspection and safe close. Integration still requires
 the parent branch to match the recorded base and a local base branch checked out
 in the primary checkout; it never retargets automatically.
+
+### Model and effort
+
+Both creation commands accept either option on its own. Omitted options keep
+the configured profile behavior.
+
+| Harness | Model | Effort | Accepted effort levels |
+| --- | --- | --- | --- |
+| Codex | `-m` | `-c model_reasoning_effort=<level>` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
+| Claude Code | `--model` | `--effort` | `low`, `medium`, `high`, `xhigh`, `max` |
+| agy | `--model` | `--effort` | `low`, `medium`, `high`, `xhigh`, `max` |
+| Hermes | `-m` | `--reasoning` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
+
+The harness can impose model-specific limits. When an agy model ID includes
+an effort suffix, any explicit effort must match that suffix, including an
+effort retained from the profile. Hermes invocation effort requires classic
+chat. Spawnea passes `--cli` with an explicit effort so an ambient TUI
+setting cannot change the invocation mode. A profile that explicitly
+selects the TUI is rejected unless it already selects classic chat through
+Hermes's `--cli` precedence. Launches that omit effort keep their configured
+mode.
+
+Hermes releases that support startup qualifiers (e.g. v2026.9.21) accept
+`<provider>:<model>` for built-in providers and `custom:<slug>:<model>` for named custom providers.
+For a custom provider keyed as `relay` in Hermes, use `custom:relay:<model>`.
+Before using a qualifier, check the selected harness's `args` in the active
+[Spawnea configuration](./install-and-configure.md#configuration-the-operational-catalog)
+and its active Hermes profile for conflicting provider or endpoint settings.
+For these qualified IDs, choose a harness whose `args` omit the Hermes
+`--provider` flag. If the harness pins `--provider`, use an unqualified
+model ID accepted by that provider.
+The Hermes launch argument `--base-url` and the active Hermes profile's
+`model.base_url` can also affect provider routing.
 
 ### `spawnea prompt send --session <id> "<prompt>"`
 Submits text directly into the session's terminal.
