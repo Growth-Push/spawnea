@@ -754,15 +754,7 @@ export class SessionManager {
           harnessArgs,
           candidateSessionId,
         );
-        const explicitIdx = effectiveHarnessArgs.findIndex((a) => a === '--session-id');
-        if (explicitIdx !== -1 && effectiveHarnessArgs[explicitIdx + 1]) {
-          agentSessionId = effectiveHarnessArgs[explicitIdx + 1];
-        } else {
-          const inlineArg = effectiveHarnessArgs.find((a) => a.startsWith('--session-id='));
-          if (inlineArg) {
-            agentSessionId = inlineArg.slice('--session-id='.length);
-          }
-        }
+        agentSessionId = this.harnessLaunchRegistry.getClaudeSessionId(effectiveHarnessArgs);
       }
 
       if (options.parentSessionId && !options.childAlias) {

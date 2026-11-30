@@ -222,6 +222,36 @@ describe('HarnessLaunchRegistry', () => {
         .toEqual(['--session-id=inline-uuid']);
     });
 
+    it('inserts and reads the real ID when Claude text values look like options', () => {
+      const args = ['--append-system-prompt', '--', '--name', '--session-id=label'];
+      expect(registry.getClaudeSessionId(args)).toBeUndefined();
+      const effective = registry.withSessionId('claude', undefined, args, 'new-uuid');
+      expect(effective).toEqual([...args, '--session-id', 'new-uuid']);
+      expect(registry.getClaudeSessionId(effective)).toBe('new-uuid');
+    });
+
+    it.each(['--session-id=explicit-uuid', '--session-id'])('reads a genuine Claude ID from %s before the terminator', (flag) => {
+      const explicit = flag === '--session-id' ? [flag, 'explicit-uuid'] : [flag];
+      const args = ['-n', '--session-id=label', ...explicit, '--', '--session-id=positional'];
+      expect(registry.withSessionId('claude', undefined, args, 'new-uuid')).toEqual(args);
+      expect(registry.getClaudeSessionId(args)).toBe('explicit-uuid');
+    });
+
+    it.each(['--resume', '--continue', '-c', '-rother'])('ignores a Claude text value of %s while assigning an ID', (value) => {
+      const args = ['--system-prompt', value, '--', '--session-id=positional'];
+      const effective = registry.withSessionId('claude', undefined, args, 'new-uuid');
+      expect(effective).toEqual(['--system-prompt', value, '--session-id', 'new-uuid', '--', '--session-id=positional']);
+      expect(registry.getClaudeSessionId(effective)).toBe('new-uuid');
+    });
+
+    it('requires a real fork flag when resuming and ignores session IDs in positional arguments', () => {
+      const args = ['--resume', 'session-123', '--name', '--fork-session', '--', '--session-id=positional'];
+      expect(registry.withSessionId('claude', undefined, args, 'new-uuid')).toEqual(args);
+      expect(registry.getClaudeSessionId(args)).toBeUndefined();
+      const fork = ['--fork-session', ...args];
+      expect(registry.getClaudeSessionId(registry.withSessionId('claude', undefined, fork, 'new-uuid'))).toBe('new-uuid');
+    });
+
     it('ignores non-claude harnesses', () => {
       expect(registry.withSessionId('codex', 'codex', ['-m', 'o1'], 'some-uuid'))
         .toEqual(['-m', 'o1']);

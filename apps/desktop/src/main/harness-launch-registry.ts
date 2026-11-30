@@ -33,6 +33,32 @@ function findOptionTerminator(args: string[], textOptions: ReadonlySet<string> |
   return -1;
 }
 
+function readClaudeSessionOptions(args: string[]) {
+  const separator = findOptionTerminator(args, CLAUDE_TEXT_OPTIONS);
+  const end = separator === -1 ? args.length : separator;
+  let hasSessionId = false;
+  let sessionId: string | undefined;
+  let resumes = false;
+  let forks = false;
+  for (let index = 0; index < end; index += 1) {
+    const arg = args[index];
+    if (CLAUDE_TEXT_OPTIONS.has(arg)) {
+      index += 1;
+    } else if (arg === '--session-id' || arg.startsWith('--session-id=')) {
+      hasSessionId = true;
+      sessionId = arg === '--session-id'
+        ? (index + 1 < end ? args[++index] : undefined)
+        : arg.slice('--session-id='.length);
+    } else if (arg === '--fork-session') {
+      forks = true;
+    } else if (arg === '--continue' || arg === '-c' || arg === '--resume'
+      || arg.startsWith('--resume=') || (arg.startsWith('-r') && !arg.startsWith('--'))) {
+      resumes = true;
+    }
+  }
+  return { end, hasSessionId, sessionId, resumes, forks };
+}
+
 export function resolveHarnessLaunchProfile(
   catalogHost: CatalogHost | undefined,
   agentId: string,
@@ -164,29 +190,12 @@ export class HarnessLaunchRegistry {
     if (commandName !== 'claude' && commandName !== 'claude-code') {
       return [...args];
     }
-    const doubleDashIndex = findOptionTerminator(args, CLAUDE_TEXT_OPTIONS);
-    const optionsSlice = doubleDashIndex !== -1 ? args.slice(0, doubleDashIndex) : args;
+    const options = readClaudeSessionOptions(args);
+    if (options.hasSessionId || (options.resumes && !options.forks)) return [...args];
+    return [...args.slice(0, options.end), '--session-id', sessionId, ...args.slice(options.end)];
+  }
 
-    for (let index = 0; index < optionsSlice.length; index += 1) {
-      if (optionsSlice[index] === '--session-id' || optionsSlice[index].startsWith('--session-id=')) {
-        return [...args];
-      }
-    }
-    const hasResumeOrContinue = optionsSlice.some(
-      (arg) =>
-        arg === '--continue' ||
-        arg === '-c' ||
-        arg === '--resume' ||
-        arg.startsWith('--resume=') ||
-        (arg.startsWith('-r') && !arg.startsWith('--'))
-    );
-    const hasForkSession = optionsSlice.includes('--fork-session');
-    if (hasResumeOrContinue && !hasForkSession) {
-      return [...args];
-    }
-    if (doubleDashIndex !== -1) {
-      return [...args.slice(0, doubleDashIndex), '--session-id', sessionId, ...args.slice(doubleDashIndex)];
-    }
-    return [...args, '--session-id', sessionId];
+  getClaudeSessionId(args: string[]): string | undefined {
+    return readClaudeSessionOptions(args).sessionId || undefined;
   }
 }

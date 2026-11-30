@@ -364,6 +364,27 @@ ${profile ? `      ${profile.id}:
     expect(context?.harness.args).toEqual(['--session-id', session.agentSessionId!]);
   });
 
+  it('persists the generated Claude session ID instead of a flag-shaped name after a literal --', async () => {
+    const args = ['--append-system-prompt', '--', '--name', '--session-id=label'];
+    await enableManagedWorktrees({ id: 'claude-review', command: 'claude', args });
+    const agentId = 'dev-workstation:claude-review';
+    await repos.agents.save({ id: agentId, name: 'Claude review', harness: 'claude', command: 'claude' });
+    const session = await sessionManager.createSession({
+      serverId: 'dev-workstation',
+      projectId: 'dev-workstation:spawnea',
+      agentId,
+      task: 'Local Claude task',
+    });
+
+    const id = session.agentSessionId;
+    expect(id).toMatch(/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i);
+    expect((await repos.sessions.findById(session.id))?.agentSessionId).toBe(id);
+    expect(await contextStore.load(session.id)).toMatchObject({
+      agentSessionId: id,
+      harness: { args: [...args, '--session-id', id] },
+    });
+  });
+
   it('retrieves session history through getSessionHistory delegating to SessionHistoryService', async () => {
     const session = await sessionManager.createSession({
       serverId: 'dev-workstation',
