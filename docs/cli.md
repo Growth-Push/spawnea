@@ -54,7 +54,18 @@ Options:
 - `--parent <id>`: Parent session ID (defaults to `$SPAWNEA_SESSION_ID` if set)
 - `--task "<description>"`: Subtask description (required)
 - `--agent <id>`: Harness identifier (defaults to parent's harness)
-- `--model <id>`: Exact model ID for the child's harness (omit for the harness default). Passed as the harness's model flag (`-m` for codex and hermes, `--model` for claude and agy). Hermes accepts `<provider>:<model>`, e.g. `openai-codex:gpt-6.2-sol` or `vertex:google/gemini-4-hydrogen`.
+- `--model <id>`: Exact model ID for a supported child harness (Codex, Hermes, Claude Code, or Antigravity/agy). Omit for the harness default. If the parent's harness does not support explicit model IDs, use `--agent` to select a supported harness. Passed as the harness's model flag (`-m` for Codex and Hermes, `--model` for Claude Code and agy).
+  Hermes releases that support startup qualifiers (e.g. v2026.9.21) accept
+  `<provider>:<model>` for built-in providers and `custom:<slug>:<model>` for named custom providers.
+  For a custom provider keyed as `relay` in Hermes, use `custom:relay:<model>`.
+  Before using a qualifier, check the selected harness's `args` in the active
+  [Spawnea configuration](./install-and-configure.md#configuration-the-operational-catalog)
+  and its active Hermes profile for conflicting provider or endpoint settings.
+  For these qualified IDs, choose a harness whose `args` omit the Hermes
+  `--provider` flag. If the harness pins `--provider`, use an unqualified
+  model ID accepted by that provider.
+  The Hermes launch argument `--base-url` and the active Hermes profile's
+  `model.base_url` can also affect provider routing.
 - `--workspace <type>`: `same-project` (shared directory) or `new-worktree` (isolated git worktree)
 - `--branch <branch>`: Explicit base branch on origin; requires `--workspace new-worktree` and overrides the project's configured base branch.
 - `--name <title>`: Display title for the child session
@@ -63,8 +74,12 @@ Options:
 # Create a child reviewer in the same working directory:
 spawnea child create --parent root-1 --task "Review changes" --agent codex --workspace same-project
 
-# Create a Hermes child on a specific provider and model:
-spawnea child create --parent root-1 --task "Judge PR" --agent hermes-child --model vertex:google/gemini-4-neon
+# Find a Hermes harness ID for the parent session's host:
+spawnea catalog
+# Use the exact ID from the catalog and a model available through that harness's configured provider:
+HERMES_HARNESS_ID='<configured Hermes harness ID>'
+HERMES_MODEL_ID='<model ID>'
+spawnea child create --parent root-1 --task "Review changes" --agent "$HERMES_HARNESS_ID" --model "$HERMES_MODEL_ID"
 
 # Create a child in a new worktree:
 spawnea child create --parent root-1 --task "Investigate bug" --workspace new-worktree
