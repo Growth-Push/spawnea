@@ -1,4 +1,4 @@
-import { getRootModelFlag, MODEL_ID_PATTERN, normalizeHarnessExecutable } from '@spawnea/domain';
+import { getRootModelFlag, MODEL_ID_PATTERN, normalizeHarnessExecutable, type Agent, type CatalogHost } from '@spawnea/domain';
 
 const MODEL_FLAGS: Record<string, string> = {
   codex: '-m',
@@ -18,6 +18,37 @@ const EFFORT_OPTIONS: Record<string, { flag: string; levels: string[] }> = {
   antigravity: { flag: '--effort', levels: COMMON_LEVELS },
   hermes: { flag: '--reasoning', levels: ['none', 'minimal', ...COMMON_LEVELS, 'ultra'] },
 };
+
+const CLAUDE_TEXT_OPTIONS = new Set(['--system-prompt', '--append-system-prompt', '--name', '-n']);
+const AGY_PROMPT_OPTIONS = new Set([
+  '--prompt-interactive', '-prompt-interactive', '-i',
+  '--prompt', '-prompt', '--print', '-print', '-p',
+]);
+
+function findOptionTerminator(args: string[], textOptions: ReadonlySet<string> | undefined): number {
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === '--') return index;
+    if (textOptions?.has(args[index])) index += 1;
+  }
+  return -1;
+}
+
+export function resolveHarnessLaunchProfile(
+  catalogHost: CatalogHost | undefined,
+  agentId: string,
+  stored: Agent | null | undefined,
+  defaultShell = 'sh',
+) {
+  const rawId = agentId.includes(':') ? agentId.split(':')[1] : agentId;
+  const configured = catalogHost?.harnesses[rawId];
+  const command = configured?.command || stored?.command || defaultShell;
+  return {
+    command,
+    identity: configured?.id || stored?.harness || command,
+    args: configured?.args || stored?.argsTemplate || [],
+    name: configured?.name || stored?.name || 'Harness',
+  };
+}
 
 export function resolveSelectionHarness(command: string, harness: string | undefined, allowExtendedHarness: boolean): string {
   const executable = normalizeHarnessExecutable(command);
@@ -64,14 +95,16 @@ export class HarnessLaunchRegistry {
       throw new Error(`Invalid effort for '${identity}'. Expected one of: ${effortOption?.levels.join(', ')}`);
     }
 
-    const separator = args.indexOf('--');
+    const isAgy = identity === 'agy' || identity === 'antigravity';
+    const isClaude = identity === 'claude' || identity === 'claude-code';
+    const textOptions = isAgy ? AGY_PROMPT_OPTIONS : isClaude ? CLAUDE_TEXT_OPTIONS : undefined;
+    const separator = findOptionTerminator(args, textOptions);
     const options = separator === -1 ? args : args.slice(0, separator);
     if (identity === 'hermes' && effort !== undefined && !options.includes('--cli')
       && options.some((arg) => ['--tui', '--native', '--tui-native'].includes(arg))) {
       throw new Error('Invalid effort for Hermes: --reasoning requires classic chat; the profile explicitly selects TUI mode');
     }
     const result: string[] = [];
-    const isAgy = identity === 'agy' || identity === 'antigravity';
     let profileEffort: string | undefined;
     let profileModel: string | undefined;
     for (let index = 0; index < options.length; index += 1) {
@@ -79,6 +112,10 @@ export class HarnessLaunchRegistry {
       const [spelling] = arg.split('=', 1);
       const flag = isAgy && (spelling === '-model' || spelling === '-effort') ? `-${spelling}` : spelling;
       const separateValue = arg === spelling;
+      if (textOptions?.has(arg) && index + 1 < options.length) {
+        result.push(arg, options[++index]);
+        continue;
+      }
       if (flag === '-m' || flag === '--model') {
         const modelArgs = separateValue && index + 1 < options.length
           ? [arg, options[++index]]
@@ -127,7 +164,7 @@ export class HarnessLaunchRegistry {
     if (commandName !== 'claude' && commandName !== 'claude-code') {
       return [...args];
     }
-    const doubleDashIndex = args.indexOf('--');
+    const doubleDashIndex = findOptionTerminator(args, CLAUDE_TEXT_OPTIONS);
     const optionsSlice = doubleDashIndex !== -1 ? args.slice(0, doubleDashIndex) : args;
 
     for (let index = 0; index < optionsSlice.length; index += 1) {

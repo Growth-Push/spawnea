@@ -71,7 +71,7 @@ import type { CatalogManager } from './catalog-manager.js';
 import type { SessionContextStore } from './session-context-store.js';
 import type { PtyBroker } from './pty-broker.js';
 import { sanitizeProfileName } from './product-paths.js';
-import { HarnessLaunchRegistry, resolveSelectionHarness } from './harness-launch-registry.js';
+import { HarnessLaunchRegistry, resolveHarnessLaunchProfile, resolveSelectionHarness } from './harness-launch-registry.js';
 import { readHarnessSelection, type ObservedHarnessSelection } from './harness-selection-observation.js';
 
 function normalizeWorktreePathForComparison(path: string): string {
@@ -715,13 +715,7 @@ export class SessionManager {
         rawProjId = rawProjId.split(':')[1];
       }
 
-      let rawHarnessId = options.agentId;
-      if (rawHarnessId.includes(':')) {
-        rawHarnessId = rawHarnessId.split(':')[1];
-      }
-
       const catProject = catalogHost?.projects[rawProjId];
-      const catHarness = catalogHost?.harnesses[rawHarnessId];
 
       const dbProject = await this.repos.projects.findById(options.projectId);
       const dbAgent = await this.repos.agents.findById(options.agentId);
@@ -734,12 +728,12 @@ export class SessionManager {
         (dbServer ? isLoopbackHost(dbServer.host) && !dbServer.sshConfigAlias && !dbServer.sshUser && dbServer.sshPort === 22 : false);
       const isLocalHost = !(host instanceof SSHHostAdapter) && isConfirmedLocalHost;
       const defaultShell = isLocalHost ? (process.env.SHELL || 'sh') : 'sh';
-      const harnessCommand = catHarness?.command || dbAgent?.command || defaultShell;
-      const harnessIdentity = catHarness?.id || dbAgent?.harness || harnessCommand;
+      const { command: harnessCommand, identity: harnessIdentity, args, name: harnessName } =
+        resolveHarnessLaunchProfile(catalogHost, options.agentId, dbAgent, defaultShell);
       const harnessArgs = this.harnessLaunchRegistry.withSelection(
         harnessCommand,
         harnessIdentity,
-        catHarness?.args || dbAgent?.argsTemplate || [],
+        args,
         options.model,
         Boolean(options.parentSessionId),
         options.effort,
@@ -770,7 +764,6 @@ export class SessionManager {
           }
         }
       }
-      const harnessName = catHarness?.name || dbAgent?.name || 'Harness';
 
       if (options.parentSessionId && !options.childAlias) {
         allocatedChildAlias = await this.repos.sessions.allocateChildAlias(options.parentSessionId);

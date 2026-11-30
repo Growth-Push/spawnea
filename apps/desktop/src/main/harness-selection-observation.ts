@@ -8,7 +8,9 @@ export interface ObservedHarnessSelection {
 
 const EFFORT = 'none|minimal|low|medium|high|xhigh|max|ultra';
 const effortPattern = new RegExp(`^(?:${EFFORT})$`, 'i');
-const codexModel = new RegExp(`^([A-Z0-9][A-Z0-9_.:/-]{0,239})(?:\\s+(${EFFORT}))?$`, 'i');
+const codexModelId = '([A-Z0-9][A-Z0-9_.:/-]{0,239})';
+const codexModelWithEffort = new RegExp(`^((?:gpt-[1-9]\\d*(?:\\.\\d+)*|o[1-9]\\d*)(?:-[a-z0-9]+)*)\\s+(${EFFORT})$`, 'i');
+const labelledCodexModel = new RegExp(`^model:\\s*${codexModelId}$`, 'i');
 const claudeLabel = '(?:(?:Opus|Sonnet|Haiku|Fable)(?: [0-9]+(?:\\.[0-9]+)*)?|claude-[a-z0-9_.-]+)';
 const claudeSelection = new RegExp(`^(${claudeLabel})(?: with (${EFFORT}) effort| · (${EFFORT}))?$`, 'i');
 const labelledEffort = new RegExp(`^effort:\\s*(${EFFORT})$`, 'i');
@@ -73,13 +75,20 @@ export function readHarnessSelection(harness: string, screen: TmuxPaneScreen): O
         || belowCursor.length > 2) return {};
       // Narrow panes can hide the shortcut hint while leaving the warning widget.
       if (belowCursor.length === 2 && !/^(?:(?:← for agents · )?\? for shortcuts(?:\s|$)|⚠\s+\d+ warnings? · f2 to view$)/.test(footer)) return {};
-      const segments = status.split(' · ');
-      const selections = segments.flatMap((segment) => {
-        const match = segment.trim().match(codexModel);
-        // The model-only widget omits an explicit label. Exclude other single-word widgets.
-        return match && (match[2] || /^(?:gpt-|codex-|o[1-9](?:-|$))/i.test(match[1])) ? [match] : [];
-      });
-      return selections.length === 1 ? observed(selections[0][1], selections[0][2]) : {};
+      const models = new Set<string>();
+      const efforts = new Set<string>();
+      for (const segment of status.split(' · ')) {
+        const widget = segment.trim();
+        const explicitModel = widget.match(labelledCodexModel)?.[1];
+        const explicitEffort = widget.match(labelledEffort)?.[1];
+        const combined = explicitModel || explicitEffort ? null : widget.match(codexModelWithEffort);
+        // Unlabeled widgets can contain project names. Require a versioned model shape and effort together.
+        const model = explicitModel ?? combined?.[1];
+        const effort = explicitEffort ?? combined?.[2];
+        if (model) models.add(model);
+        if (effort) efforts.add(effort.toLowerCase());
+      }
+      return observed(models.size === 1 ? [...models][0] : undefined, efforts.size === 1 ? [...efforts][0] : undefined);
     }
     case 'claude':
     case 'claude-code': {

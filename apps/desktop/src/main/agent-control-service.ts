@@ -1,4 +1,4 @@
-import { HarnessLaunchRegistry } from './harness-launch-registry.js';
+import { HarnessLaunchRegistry, resolveHarnessLaunchProfile } from './harness-launch-registry.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Repositories } from '@spawnea/db';
 import {
@@ -881,9 +881,13 @@ export class AgentControlService {
         throw new Error(`Harness '${request.agentId}' is not available on host '${host.id}'`);
       }
     }
-    this.harnessLaunchRegistry.withSelection(
-      harness.command, harness.harness, harness.argsTemplate ?? [], request.model, false, request.effort,
-    );
+    this.validateRootSelection(request, harness);
+  }
+
+  private validateRootSelection(request: ControlCreateSessionRequest, harness: Agent | null | undefined): void {
+    const catalogHost = this.getActiveCatalog?.()?.hosts[request.serverId];
+    const { command, identity, args } = resolveHarnessLaunchProfile(catalogHost, request.agentId, harness);
+    this.harnessLaunchRegistry.withSelection(command, identity, args, request.model, false, request.effort);
   }
 
   async createRootSession(
@@ -966,9 +970,17 @@ export class AgentControlService {
       return { ...cached.result, replayed: true };
     }
 
+    const preflight = await Promise.allSettled(request.sessions.map(async (item) => {
+      if (item.model === undefined && item.effort === undefined) return;
+      const harness = await this.repos.agents.findById(item.agentId);
+      this.validateRootSelection(item, harness);
+    }));
+
     const results: ControlCreateSessionsResult['results'] = [];
-    for (const item of request.sessions) {
+    for (const [index, item] of request.sessions.entries()) {
       try {
+        const selection = preflight[index];
+        if (selection.status === 'rejected') throw selection.reason;
         const session = await this.sessionManager.createSession({
           serverId: item.serverId,
           projectId: item.projectId,

@@ -14,9 +14,34 @@ describe('native harness selection observations', () => {
     screen.lines[5] = '';
     expect(readHarnessSelection('codex', screen)).toEqual({ effectiveModel: 'GPT-6.2-Sol', effectiveEffort: 'medium' });
     screen.lines[4] = '  GPT-6.1-Terra';
-    expect(readHarnessSelection('codex', screen)).toEqual({ effectiveModel: 'GPT-6.1-Terra' });
+    expect(readHarnessSelection('codex', screen)).toEqual({});
     screen.lines[4] = '  Fast · Context: 100%';
     expect(readHarnessSelection('codex', screen)).toEqual({});
+  });
+
+  it.each(['gpt-tools', 'codex-tools', 'tools high', 'gpt-tools high'])('ignores an ambiguous Codex project widget named %s', (project) => {
+    const screen = {
+      command: 'codex', alternateScreen: false, cursorRow: 0,
+      lines: ['› Ask Codex', '', project, '? for shortcuts'],
+    };
+    expect(readHarnessSelection('codex', screen)).toEqual({});
+    screen.lines[2] = `${project} · GPT-6.2-Sol medium`;
+    expect(readHarnessSelection('codex', screen)).toEqual({ effectiveModel: 'GPT-6.2-Sol', effectiveEffort: 'medium' });
+  });
+
+  it.each([
+    ['gpt-tools · Effort: high', { effectiveEffort: 'high' }],
+    ['Model: GPT-6.2-Sol · high', { effectiveModel: 'GPT-6.2-Sol' }],
+    ['Model: GPT-6.2-Sol · Effort: high', { effectiveModel: 'GPT-6.2-Sol', effectiveEffort: 'high' }],
+    ['gpt-5.3-codex-spark high', { effectiveModel: 'gpt-5.3-codex-spark', effectiveEffort: 'high' }],
+    ['GPT-6.2-Sol medium · Effort: high', { effectiveModel: 'GPT-6.2-Sol' }],
+    ['GPT-6.2-Sol medium · Model: GPT-6.1-Terra', { effectiveEffort: 'medium' }],
+  ])('reports independent nonconflicting Codex footer fields for %s', (status, expected) => {
+    const screen = {
+      command: 'codex', alternateScreen: false, cursorRow: 0,
+      lines: ['› Ask Codex', '', status, '? for shortcuts'],
+    };
+    expect(readHarnessSelection('codex', screen)).toEqual(expected);
   });
 
   it('ignores Codex footer text outside the cursor-bound composer and during redraw', () => {

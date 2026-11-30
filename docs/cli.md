@@ -34,7 +34,11 @@ JSON status includes `requestedModel` and `requestedEffort` when explicitly
 recorded. It can also include `effectiveModel` and `effectiveEffort`, read
 independently from the current native panel of a local session. Effective
 values can use display names and can change during the session. An omitted
-effective field means the value is unconfirmed. For example, Hermes can show
+effective field means the value is unconfirmed. Codex can show a versioned
+model with effort in its live footer or provide explicitly labeled fields.
+Bare names and unrecognized custom widgets remain unconfirmed. A custom
+widget that imitates the combined model-and-effort text can look identical
+in the terminal capture. Hermes can show
 a model on its live status bar while exposing effort only through the
 interactive `/reasoning` command. Claude Code can supply either field through
 its live status line or through a fresh, recognizable startup panel. Its

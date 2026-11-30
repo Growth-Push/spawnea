@@ -88,6 +88,42 @@ describe('HarnessLaunchRegistry', () => {
       .toEqual(['--model=profile', '--verbose', ...effortArgs]);
   });
 
+  it('keeps a flag-shaped Claude appended prompt and the profile model during an effort override', () => {
+    const args = ['--append-system-prompt', '--effort=low', '--model', 'sonnet', '--effort=low'];
+    expect(registry.withSelection('claude', undefined, args, undefined, false, 'high'))
+      .toEqual(['--append-system-prompt', '--effort=low', '--model', 'sonnet', '--effort', 'high']);
+  });
+
+  it('keeps a flag-shaped Claude system prompt while replacing the real model option', () => {
+    const args = ['--system-prompt', '--model=literal', '--model=sonnet', '--append-system-prompt=--model=extra'];
+    expect(registry.withSelection('claude-code', undefined, args, 'opus'))
+      .toEqual(['--system-prompt', '--model=literal', '--append-system-prompt=--model=extra', '--model', 'opus']);
+  });
+
+  it.each(['--name', '-n'])('keeps a flag-shaped Claude %s value during an effort override', (flag) => {
+    const args = [flag, '--effort=low'];
+    expect(registry.withSelection('claude', undefined, args, undefined, false, 'high'))
+      .toEqual([flag, '--effort=low', '--effort', 'high']);
+  });
+
+  it('distinguishes a Claude prompt containing only -- from the real option terminator', () => {
+    const args = ['--append-system-prompt', '--', '--model=sonnet', '--', '--model=literal'];
+    const selected = registry.withSelection('claude', undefined, args, 'opus');
+    expect(registry.withSessionId('claude', undefined, selected, 'new-uuid'))
+      .toEqual(['--append-system-prompt', '--', '--model', 'opus', '--session-id', 'new-uuid', '--', '--model=literal']);
+  });
+
+  it.each(['--prompt-interactive', '-prompt-interactive', '-i', '--prompt', '-prompt', '--print', '-print', '-p'])(
+    'keeps the agy %s value through model and effort overrides',
+    (flag) => {
+      for (const prompt of ['--effort=low', '--model=literal-high']) {
+        const args = [flag, prompt, '--mode', 'plan', '-model=profile-high', '-effort=high'];
+        expect(registry.withSelection('agy', undefined, args, 'selected-medium', false, 'medium'))
+          .toEqual([flag, prompt, '--mode', 'plan', '--model', 'selected-medium', '--effort', 'medium']);
+      }
+    },
+  );
+
   it('replaces Codex effort options while preserving other config and positional arguments', () => {
     const profile = ['--config', 'model_reasoning_effort="low"', '-c', 'approval_policy="never"',
       '-c=model_reasoning_effort=high', '--config=model_reasoning_effort=xhigh', '-m', 'old',

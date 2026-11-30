@@ -531,6 +531,40 @@ describe('AgentControlService', () => {
     expect(sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ effort: 'medium' }), 'control');
   });
 
+  it.each([
+    { agentId: 'local-1:agy', configured: true, expectedEffort: 'high', conflictingEffort: 'medium' },
+    { agentId: 'agy', configured: false, expectedEffort: 'medium', conflictingEffort: 'high' },
+  ])('validates agy root overrides using catalog precedence for $agentId', async ({
+    agentId, configured, expectedEffort, conflictingEffort,
+  }) => {
+    await repositories.servers.save({ id: 'local-1', name: 'Local', host: 'localhost', sshPort: 22, enabled: true });
+    await repositories.projects.save({
+      id: 'local-project', serverId: 'local-1', name: 'Local project', rootPath: '/repo', baseBranch: 'main',
+    });
+    await repositories.agents.save({
+      id: agentId, name: 'agy', harness: 'agy', command: 'agy', argsTemplate: ['--model', 'example-medium'],
+    });
+    const catalog = localCatalog();
+    if (configured) {
+      catalog.hosts['local-1'].harnesses.agy = {
+        id: 'agy', name: 'agy', command: 'agy', args: ['--model', 'example-high'], enabled: true,
+      };
+    }
+    service = new AgentControlService({
+      repositories, sessionManager: sessionManager as unknown as SessionManager,
+      logger: createLogger('AgentControlServiceTest'), getActiveCatalog: () => catalog,
+    });
+    const request = {
+      clientRequestId: 'agy-root', serverId: 'local-1', projectId: 'local-project', agentId, task: 'Root effort',
+    };
+    await expect(service.createRootSession({ ...request, effort: conflictingEffort }))
+      .rejects.toThrow(`model ID fixes effort to '${expectedEffort}'`);
+    expect(sessionManager.createSession).not.toHaveBeenCalled();
+    await expect(service.createRootSession({ ...request, effort: expectedEffort }))
+      .resolves.toMatchObject({ sessionCreated: true });
+    expect(sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ effort: expectedEffort }), 'control');
+  });
+
   it('rejects invalid and unsupported root models before calling the session manager', async () => {
     await expect(service.createRootSession({
       clientRequestId: 'invalid-model-root', serverId: 'host-1', projectId: 'project-1', agentId: 'agent-1',
@@ -618,6 +652,35 @@ describe('AgentControlService', () => {
     expect(sessionManager.createSession.mock.calls[1][1]).toBe('control');
     await expect(service.createSessions({ ...request, sessions: [request.sessions[0]] }))
       .rejects.toThrow('different payload');
+  });
+
+  it('preflights every batch selection before launching any valid item', async () => {
+    await repositories.agents.save({
+      id: 'agy', name: 'agy', harness: 'agy', command: 'agy', argsTemplate: ['--model', 'example-high'],
+    });
+    const getActiveCatalog = vi.fn(() => null);
+    service = new AgentControlService({
+      repositories, sessionManager: sessionManager as unknown as SessionManager,
+      logger: createLogger('AgentControlServiceTest'), getActiveCatalog,
+    });
+    const item = { serverId: 'host-1', projectId: 'project-1', agentId: 'agy', task: 'Root effort' };
+    const result = await service.createSessions({
+      correlationId: 'batch-efforts',
+      sessions: [
+        { ...item, clientRequestId: 'valid', effort: 'high' },
+        { ...item, clientRequestId: 'conflicting', effort: 'medium' },
+      ],
+    });
+    expect(result.results).toEqual([
+      expect.objectContaining({ clientRequestId: 'valid', success: true }),
+      expect.objectContaining({
+        clientRequestId: 'conflicting', success: false,
+        error: expect.objectContaining({ message: expect.stringContaining("model ID fixes effort to 'high'") }),
+      }),
+    ]);
+    expect(getActiveCatalog.mock.invocationCallOrder[1])
+      .toBeLessThan(sessionManager.createSession.mock.invocationCallOrder[0]);
+    expect(sessionManager.createSession).toHaveBeenCalledOnce();
   });
 
   it('renames through SessionManager and reports whether the renderer was notified', async () => {

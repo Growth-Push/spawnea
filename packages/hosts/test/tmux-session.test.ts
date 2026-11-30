@@ -2,13 +2,16 @@ import { describe, it, expect, vi } from 'vitest';
 import { createLogger, type LogEntry, type SessionTopologySnapshot } from '@spawnea/domain';
 import { MockHostAdapter } from '../src/mock-host.js';
 import { TmuxManager } from '../src/tmux-session.js';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+const hasTmux = spawnSync('tmux', ['-V']).status === 0;
+
 describe('TmuxManager', () => {
-  it('submits text once to a real paste-aware terminal without an extra caller Enter', async () => {
+  it.skipIf(!hasTmux)('submits text once to a real paste-aware terminal without an extra caller Enter', async () => {
     const { LocalHostAdapter } = await import('../src/local-host.js');
     const host = new LocalHostAdapter({ serverId: 'prompt-runtime-test' });
     const tmux = new TmuxManager();
@@ -32,7 +35,7 @@ describe('TmuxManager', () => {
       await tmux.killSession(host, name);
     }
   });
-  it('observes only the launched pane in the exact session on a private tmux server', async () => {
+  it.skipIf(!hasTmux)('observes only the launched pane in the exact session on a private tmux server', async () => {
     const { LocalHostAdapter } = await import('../src/local-host.js');
     const host = new LocalHostAdapter({ serverId: 'observation-runtime-test' });
     const directory = await mkdtemp(join(tmpdir(), 'spawnea-pane-owner-'));
@@ -60,7 +63,8 @@ describe('TmuxManager', () => {
       const prefix = await host.execute("tmux display-message -pt demo '#{session_name}'");
       expect(prefix.stdout.trim()).toBe('demo-2');
       await expect(tmux.capturePaneScreen(host, 'demo', observation.sessionId)).resolves.toBeUndefined();
-      expect((await tmux.capturePaneScreen(host, 'demo-2', observation.sessionId))?.lines.join('\n')).toContain('FOREIGN_READY');
+      await expect.poll(async () => (await tmux.capturePaneScreen(host, 'demo-2', observation.sessionId))?.lines.join('\n'))
+        .toContain('FOREIGN_READY');
     } finally {
       await host.execute('tmux kill-server');
       await rm(directory, { recursive: true, force: true });
@@ -256,7 +260,7 @@ describe('TmuxManager', () => {
     expect(result.error).toContain('already exists');
   });
 
-  it('creates and attaches to a real local tmux session with LocalHostAdapter', async () => {
+  it.skipIf(!hasTmux)('creates and attaches to a real local tmux session with LocalHostAdapter', async () => {
     const { LocalHostAdapter } = await import('../src/local-host.js');
     const localHost = new LocalHostAdapter({ serverId: 'local-test' });
     const tmux = new TmuxManager();
