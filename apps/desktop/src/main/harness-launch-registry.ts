@@ -9,6 +9,23 @@ const MODEL_FLAGS: Record<string, string> = {
   agy: '--model',
 };
 
+const COMMON_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const EFFORT_OPTIONS: Record<string, { flag: string; levels: string[] }> = {
+  codex: { flag: '-c', levels: ['none', 'minimal', ...COMMON_LEVELS, 'ultra'] },
+  claude: { flag: '--effort', levels: COMMON_LEVELS },
+  'claude-code': { flag: '--effort', levels: COMMON_LEVELS },
+  agy: { flag: '--effort', levels: COMMON_LEVELS },
+  antigravity: { flag: '--effort', levels: COMMON_LEVELS },
+  hermes: { flag: '--reasoning', levels: ['none', 'minimal', ...COMMON_LEVELS, 'ultra'] },
+};
+
+export function resolveSelectionHarness(command: string, harness: string | undefined, allowExtendedHarness: boolean): string {
+  const executable = normalizeHarnessExecutable(command);
+  return allowExtendedHarness && !Object.hasOwn(MODEL_FLAGS, executable)
+    ? harness?.toLowerCase() || executable
+    : executable;
+}
+
 export class HarnessLaunchRegistry {
   promptInput(command: string | undefined, harness: string | undefined, prompt: string): string {
     const name = (harness || command?.split(/[\\/]/).at(-1)?.replace(/\.(?:exe|cmd|bat)$/i, '') || '').toLowerCase();
@@ -19,32 +36,89 @@ export class HarnessLaunchRegistry {
       ? `\x1b[200~${text.split('\x1b[200~').join('').split('\x1b[201~').join('')}\x1b[201~` : text;
   }
 
-  withModel(command: string, harness: string | undefined, args: string[], model: string | undefined, allowExtendedHarness = false): string[] {
-    if (model === undefined) return [...args];
-    if (!MODEL_ID_PATTERN.test(model)) {
+  withSelection(
+    command: string,
+    harness: string | undefined,
+    args: string[],
+    model: string | undefined,
+    allowExtendedHarness = false,
+    effort?: string,
+  ): string[] {
+    if (model === undefined && effort === undefined) return [...args];
+    if (model !== undefined && !MODEL_ID_PATTERN.test(model)) {
       throw new Error('Model must contain only safe model identifier characters and cannot start with a dash');
     }
-    const commandName = normalizeHarnessExecutable(command);
-    // Keep existing child mappings; root capability requires a known executable.
-    const identity = allowExtendedHarness
-      ? (MODEL_FLAGS[commandName] ? commandName : harness?.toLowerCase() || commandName)
-      : commandName;
-    const flag = allowExtendedHarness ? MODEL_FLAGS[identity] : getRootModelFlag(command);
-    if (!flag) {
+    // Child profiles have historically supported explicit harness aliases for wrappers.
+    const identity = resolveSelectionHarness(command, harness, allowExtendedHarness);
+    const modelFlag = allowExtendedHarness
+      ? (Object.hasOwn(MODEL_FLAGS, identity) ? MODEL_FLAGS[identity] : undefined)
+      : getRootModelFlag(command);
+    if (model !== undefined && !modelFlag) {
       throw new Error(`Harness '${identity}' does not support explicit model selection`);
     }
+    const effortOption = Object.hasOwn(EFFORT_OPTIONS, identity) ? EFFORT_OPTIONS[identity] : undefined;
+    if (effort !== undefined && !effortOption) {
+      throw new Error(`Harness '${identity}' does not support explicit effort selection`);
+    }
+    if (effort !== undefined && !effortOption?.levels.includes(effort)) {
+      throw new Error(`Invalid effort for '${identity}'. Expected one of: ${effortOption?.levels.join(', ')}`);
+    }
 
+    const separator = args.indexOf('--');
+    const options = separator === -1 ? args : args.slice(0, separator);
+    if (identity === 'hermes' && effort !== undefined && !options.includes('--cli')
+      && options.some((arg) => ['--tui', '--native', '--tui-native'].includes(arg))) {
+      throw new Error('Invalid effort for Hermes: --reasoning requires classic chat; the profile explicitly selects TUI mode');
+    }
     const result: string[] = [];
-    const flags = ['-m', '--model'];
-    for (let index = 0; index < args.length; index += 1) {
-      if (flags.includes(args[index])) {
-        index += 1;
+    const isAgy = identity === 'agy' || identity === 'antigravity';
+    let profileEffort: string | undefined;
+    let profileModel: string | undefined;
+    for (let index = 0; index < options.length; index += 1) {
+      const arg = options[index];
+      const [spelling] = arg.split('=', 1);
+      const flag = isAgy && (spelling === '-model' || spelling === '-effort') ? `-${spelling}` : spelling;
+      const separateValue = arg === spelling;
+      if (flag === '-m' || flag === '--model') {
+        const modelArgs = separateValue && index + 1 < options.length
+          ? [arg, options[++index]]
+          : [arg];
+        profileModel = separateValue ? modelArgs[1] : arg.slice(spelling.length + 1);
+        if (model === undefined) result.push(...modelArgs);
         continue;
       }
-      if (flags.some((candidate) => args[index].startsWith(`${candidate}=`))) continue;
-      result.push(args[index]);
+      if (isAgy && flag === '--effort') {
+        profileEffort = separateValue ? options[index + 1] : arg.slice(spelling.length + 1);
+      }
+      if (effort !== undefined && effortOption) {
+        if (identity === 'codex') {
+          const config = flag === '--config' || flag === '-c'
+            ? (arg === flag ? options[index + 1] : arg.slice(flag.length + 1))
+            : arg.startsWith('-cmodel_reasoning_effort') ? arg.slice(2) : undefined;
+          if (config && /^model_reasoning_effort\s*=/.test(config)) {
+            if (arg === flag) index += 1;
+            continue;
+          }
+        } else if (flag === effortOption.flag) {
+          if (separateValue) index += 1;
+          continue;
+        }
+      }
+      result.push(arg);
     }
-    result.push(flag, model);
+    if (isAgy) {
+      const chosenEffort = effort ?? profileEffort;
+      const pinned = (model ?? profileModel)?.match(/-(low|medium|high|xhigh|max)$/)?.[1];
+      if (pinned && chosenEffort !== undefined && pinned !== chosenEffort) {
+        throw new Error(`Invalid effort for '${identity}': model ID fixes effort to '${pinned}'`);
+      }
+    }
+    if (model !== undefined && modelFlag) result.push(modelFlag, model);
+    if (effort !== undefined && effortOption) {
+      if (identity === 'hermes' && !options.includes('--cli')) result.push('--cli');
+      result.push(effortOption.flag, identity === 'codex' ? `model_reasoning_effort=${effort}` : effort);
+    }
+    if (separator !== -1) result.push(...args.slice(separator));
     return result;
   }
 

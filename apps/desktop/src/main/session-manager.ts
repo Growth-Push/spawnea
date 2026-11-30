@@ -71,7 +71,8 @@ import type { CatalogManager } from './catalog-manager.js';
 import type { SessionContextStore } from './session-context-store.js';
 import type { PtyBroker } from './pty-broker.js';
 import { sanitizeProfileName } from './product-paths.js';
-import { HarnessLaunchRegistry } from './harness-launch-registry.js';
+import { HarnessLaunchRegistry, resolveSelectionHarness } from './harness-launch-registry.js';
+import { readHarnessSelection, type ObservedHarnessSelection } from './harness-selection-observation.js';
 
 function normalizeWorktreePathForComparison(path: string): string {
   const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -677,6 +678,7 @@ export class SessionManager {
     initialStatus?: SessionStatus;
     creationSource?: SessionCreationSource;
     model?: string;
+    effort?: string;
   }): Promise<Session> {
     if (!options.task || options.task.trim() === '') {
       throw new Error('Task description is required to create a session');
@@ -704,22 +706,7 @@ export class SessionManager {
     let releaseParentPath: () => void = () => undefined;
     let creatingSessionId: string | undefined;
     try {
-      if (options.parentSessionId && !options.childAlias) {
-        allocatedChildAlias = await this.repos.sessions.allocateChildAlias(options.parentSessionId);
-      }
-      const childAlias = options.childAlias || allocatedChildAlias;
-      this.logger.info('Initiating session creation', {
-        serverId: options.serverId,
-        projectId: options.projectId,
-        agentId: options.agentId,
-        task: options.task,
-        parentSessionId: options.parentSessionId,
-        childAlias,
-      });
-
-      // 1. Resolve host, project, and agent definitions
-      const host = await this.getHostAdapter(options.serverId);
-
+      // 1. Resolve the configured harness and validate launch choices before provisioning.
       const catalog = this.catalogManager.getState().catalog;
       const catalogHost = catalog?.hosts[options.serverId];
 
@@ -739,27 +726,7 @@ export class SessionManager {
       const dbProject = await this.repos.projects.findById(options.projectId);
       const dbAgent = await this.repos.agents.findById(options.agentId);
 
-      const configuredProjectPath = catProject?.path || dbProject?.rootPath;
-      if (!configuredProjectPath) {
-        throw new Error(`Project path for '${options.projectId}' could not be resolved`);
-      }
-      if (options.worktreePath?.trim() && isOnePasswordReference(configuredProjectPath)) {
-        throw new Error('Existing worktree adoption is not supported for credential-backed projects.');
-      }
-      const projectPathLease = isOnePasswordReference(configuredProjectPath)
-        ? await this.onePasswordResolver.resolveString(
-            configuredProjectPath,
-            `hosts.${options.serverId}.projects.${rawProjId}.path`,
-            'project_path'
-          )
-        : await this.resolveCatalogPathLocator(configuredProjectPath);
-      const projectPath = projectPathLease.value;
-      releaseProjectPath = projectPathLease.release;
-
-      const projectName = catProject?.name || dbProject?.name || 'Project';
-      const gitUrl = catProject?.git_url || dbProject?.repoUrl || undefined;
-      const configuredBaseBranch = catProject?.base_branch?.trim() || dbProject?.baseBranch?.trim() || undefined;
-
+      const host = await this.getHostAdapter(options.serverId);
       const dbServer = await this.repos.servers.findById(options.serverId);
       const isConfirmedLocalHost =
         host instanceof LocalHostAdapter ||
@@ -769,12 +736,13 @@ export class SessionManager {
       const defaultShell = isLocalHost ? (process.env.SHELL || 'sh') : 'sh';
       const harnessCommand = catHarness?.command || dbAgent?.command || defaultShell;
       const harnessIdentity = catHarness?.id || dbAgent?.harness || harnessCommand;
-      const harnessArgs = this.harnessLaunchRegistry.withModel(
+      const harnessArgs = this.harnessLaunchRegistry.withSelection(
         harnessCommand,
         harnessIdentity,
         catHarness?.args || dbAgent?.argsTemplate || [],
         options.model,
         Boolean(options.parentSessionId),
+        options.effort,
       );
       const commandExecutable = normalizeHarnessExecutable(harnessCommand);
       const isClaude =
@@ -803,6 +771,40 @@ export class SessionManager {
         }
       }
       const harnessName = catHarness?.name || dbAgent?.name || 'Harness';
+
+      if (options.parentSessionId && !options.childAlias) {
+        allocatedChildAlias = await this.repos.sessions.allocateChildAlias(options.parentSessionId);
+      }
+      const childAlias = options.childAlias || allocatedChildAlias;
+      this.logger.info('Initiating session creation', {
+        serverId: options.serverId,
+        projectId: options.projectId,
+        agentId: options.agentId,
+        task: options.task,
+        parentSessionId: options.parentSessionId,
+        childAlias,
+      });
+
+      const configuredProjectPath = catProject?.path || dbProject?.rootPath;
+      if (!configuredProjectPath) {
+        throw new Error(`Project path for '${options.projectId}' could not be resolved`);
+      }
+      if (options.worktreePath?.trim() && isOnePasswordReference(configuredProjectPath)) {
+        throw new Error('Existing worktree adoption is not supported for credential-backed projects.');
+      }
+      const projectPathLease = isOnePasswordReference(configuredProjectPath)
+        ? await this.onePasswordResolver.resolveString(
+            configuredProjectPath,
+            `hosts.${options.serverId}.projects.${rawProjId}.path`,
+            'project_path'
+          )
+        : await this.resolveCatalogPathLocator(configuredProjectPath);
+      const projectPath = projectPathLease.value;
+      releaseProjectPath = projectPathLease.release;
+
+      const projectName = catProject?.name || dbProject?.name || 'Project';
+      const gitUrl = catProject?.git_url || dbProject?.repoUrl || undefined;
+      const configuredBaseBranch = catProject?.base_branch?.trim() || dbProject?.baseBranch?.trim() || undefined;
 
       // 2. Prepare remote project folder (FG-2.2.2 - FG-2.2.5)
       const prepResult = await prepareProjectFolder({
@@ -1027,6 +1029,7 @@ export class SessionManager {
           status: effectiveStatus,
           creationSource,
           requestedModel: options.model,
+          requestedEffort: options.effort,
           agentSessionId,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -1054,6 +1057,7 @@ export class SessionManager {
           status: effectiveStatus,
           creationSource,
           requestedModel: options.model,
+          requestedEffort: options.effort,
           agentSessionId,
         });
         sessionPersisted = true;
@@ -1071,6 +1075,10 @@ export class SessionManager {
             ...(this.profile ? { SPAWNEA_PROFILE: this.profile } : {}),
           },
 
+          observation: isLocalHost ? {
+            sessionId,
+            harness: resolveSelectionHarness(harnessCommand, harnessIdentity, Boolean(options.parentSessionId)),
+          } : undefined,
           tmuxOptions: catProject?.tmux?.options,
 
           tmuxCommands: catProject?.tmux?.commands,
@@ -1158,6 +1166,7 @@ export class SessionManager {
       useWorktree: input.useWorktree,
       worktreePath: input.worktreePath,
       model: input.model,
+      effort: input.effort,
       initialStatus: 'working',
       creationSource,
     });
@@ -1270,6 +1279,7 @@ export class SessionManager {
         initialStatus: 'starting',
         creationSource,
         model: input.model,
+        effort: input.effort,
         baseBranch: input.baseBranch?.trim() || undefined,
       });
     } finally {
@@ -1319,6 +1329,15 @@ export class SessionManager {
     }
     await retainSessionLinks(this.repos, sessionId, 'prompt', prompt, this.contextStore).catch(() => {});
     return { delivered: true, deliveryMethod: 'tmux' };
+  }
+
+  /** Inspects only the native selection visible in this session's live pane. */
+  async observeHarnessSelection(session: Session): Promise<ObservedHarnessSelection> {
+    if (session.isExternal || this.creatingSessionIds.has(session.id)) return {};
+    const host = await this.getHostAdapter(session.serverId);
+    if (!(host instanceof LocalHostAdapter)) return {};
+    const screen = await this.tmuxManager.capturePaneScreen(host, session.tmuxSessionName, session.id);
+    return screen ? readHarnessSelection(screen.harness, screen) : {};
   }
 
   /** Captures bounded terminal context without changing the pane or its history. */
@@ -2502,6 +2521,7 @@ export class SessionManager {
           status: ctx.status === 'working' || ctx.status === 'starting' ? 'disconnected' : ctx.status,
           creationSource: ctx.creationSource ?? 'ui',
           requestedModel: ctx.requestedModel,
+          requestedEffort: ctx.requestedEffort,
           isExternal: ctx.isExternal ?? false,
           parentSessionId: ctx.parentSessionId,
           childAlias: ctx.childAlias,

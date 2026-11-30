@@ -890,6 +890,7 @@ describe('Spawnea Control CLI', () => {
       const gateway = new ControlGateway({
         control: {
           getState,
+          observeHarnessSelection: vi.fn().mockResolvedValue({ effectiveModel: 'GPT-6.2-Sol', effectiveEffort: 'medium' }),
           createRootSession,
           createChildSession,
           sendPrompt: sendPromptMock,
@@ -916,7 +917,8 @@ describe('Spawnea Control CLI', () => {
 
       // 2. Status
       const statusRes = await client.callTool('spawnea_status', { sessionId: 'sess-root-1' });
-      expect(statusRes.session.id).toBe('sess-root-1');
+      expect(statusRes.session).toMatchObject({ id: 'sess-root-1', effectiveModel: 'GPT-6.2-Sol', effectiveEffort: 'medium' });
+      expect(statusRes.session).not.toHaveProperty('requestedEffort');
 
       // 3. Create session
       const createRes = await client.callTool('spawnea_create_session', {
@@ -961,6 +963,7 @@ describe('Spawnea Control CLI', () => {
 
       const gateway = new ControlGateway({
         control: {
+          observeHarnessSelection: vi.fn().mockResolvedValue({}),
           getState: vi.fn().mockResolvedValue({
             apiVersion: 'v1',
             sessions: [

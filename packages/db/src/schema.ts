@@ -69,6 +69,7 @@ export const sessions = sqliteTable(
     status: text('status').$type<SessionStatus>().notNull().default('disconnected'),
     creationSource: text('creation_source').$type<SessionCreationSource>().notNull().default('ui'),
     requestedModel: text('requested_model'),
+    requestedEffort: text('requested_effort'),
     parentSessionId: text('parent_session_id'),
     childAlias: text('child_alias'),
     isExternal: integer('is_external', { mode: 'boolean' }).notNull().default(false),

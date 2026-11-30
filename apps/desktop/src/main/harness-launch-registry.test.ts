@@ -7,7 +7,7 @@ describe('HarnessLaunchRegistry', () => {
     expect(registry.promptInput(command, undefined, 'Review')).toBe('\x1b[200~Review\x1b[201~');
   });
   it.each(['agy', 'antigravity'])('replaces both model aliases for %s', (harness) => {
-    expect(registry.withModel(harness, harness, ['-m', 'old', '--model=older', '--verbose'], 'new', true))
+    expect(registry.withSelection(harness, harness, ['-m', 'old', '--model=older', '--verbose'], 'new', true))
       .toEqual(['--verbose', '--model', 'new']);
   });
   it('brackets multiline prompt text for known editors without including the submitting Enter', () => {
@@ -16,9 +16,9 @@ describe('HarnessLaunchRegistry', () => {
   });
 
   it('replaces long and equals-form model flags', () => {
-    expect(registry.withModel('codex', 'codex', ['--model=old', '-m', 'other', '--verbose'], 'new'))
+    expect(registry.withSelection('codex', 'codex', ['--model=old', '-m', 'other', '--verbose'], 'new'))
       .toEqual(['--verbose', '-m', 'new']);
-    expect(registry.withModel('hermes', 'hermes', ['--model', 'old'], 'new')).toEqual(['-m', 'new']);
+    expect(registry.withSelection('hermes', 'hermes', ['--model', 'old'], 'new')).toEqual(['-m', 'new']);
   });
 
   it.each([
@@ -27,13 +27,13 @@ describe('HarnessLaunchRegistry', () => {
     ['hermes', 'hermes', '-m'],
     ['agy', 'agy', '--model'],
   ])('maps %s model selection without duplicating configured flags', (harness, command, flag) => {
-    expect(registry.withModel(command, harness, [flag, 'old', '--verbose'], 'new', harness === 'agy')).toEqual([
+    expect(registry.withSelection(command, harness, [flag, 'old', '--verbose'], 'new', harness === 'agy')).toEqual([
       '--verbose', flag, 'new',
     ]);
   });
 
   it('preserves configured arguments when no model is requested', () => {
-    expect(registry.withModel('unknown', 'unknown', ['--flag'], undefined)).toEqual(['--flag']);
+    expect(registry.withSelection('unknown', 'unknown', ['--flag'], undefined)).toEqual(['--flag']);
   });
 
   it.each([
@@ -42,42 +42,133 @@ describe('HarnessLaunchRegistry', () => {
     ['claude-review', 'C:\\tools\\claude.exe', '--model'],
   ])('resolves the native model option for configured profile %s', (profile, command, flag) => {
     const args = ['--profile', 'example-profile', '--model=previous-model', '--verbose'];
-    expect(registry.withModel(command, profile, args, 'Literal.v1:Org/Model_ID'))
+    expect(registry.withSelection(command, profile, args, 'Literal.v1:Org/Model_ID'))
       .toEqual(['--profile', 'example-profile', '--verbose', flag, 'Literal.v1:Org/Model_ID']);
-    expect(registry.withModel(command, profile, args, undefined)).toEqual(args);
+    expect(registry.withSelection(command, profile, args, undefined)).toEqual(args);
   });
 
-  it('keeps unsupported root executables restricted even with a supported profile key', () => {
-    expect(() => registry.withModel('agy', 'codex', [], 'model')).toThrow(
-      "Harness 'agy' does not support explicit model selection"
-    );
-    expect(registry.withModel('agy', 'codex', [], 'model', true)).toEqual(['--model', 'model']);
+  it('recognizes agy by executable in both creation paths', () => {
+    expect(registry.withSelection('agy', 'codex', [], 'model')).toEqual(['--model', 'model']);
+    expect(registry.withSelection('agy', 'codex', [], 'model', true)).toEqual(['--model', 'model']);
   });
 
   it('rejects model selection for an unsupported harness', () => {
-    expect(() => registry.withModel('opencode', 'opencode', [], 'model')).toThrow(
+    expect(() => registry.withSelection('opencode', 'opencode', [], 'model')).toThrow(
       "Harness 'opencode' does not support explicit model selection"
     );
   });
 
   it.each(['codex', 'claude', 'hermes'])('does not infer root capability from profile key %s', (profile) => {
-    expect(() => registry.withModel('example-wrapper', profile, [], 'model')).toThrow(
+    expect(() => registry.withSelection('example-wrapper', profile, [], 'model')).toThrow(
       "Harness 'example-wrapper' does not support explicit model selection"
     );
-    expect(registry.withModel('example-wrapper', profile, [], 'model', true))
+    expect(registry.withSelection('example-wrapper', profile, [], 'model', true))
       .toEqual([profile === 'claude' ? '--model' : '-m', 'model']);
   });
 
   it('rejects extended harness model overrides for roots but preserves child adapter behavior', () => {
-    expect(() => registry.withModel('antigravity', 'antigravity', [], 'model')).toThrow(
+    expect(() => registry.withSelection('antigravity', 'antigravity', [], 'model')).toThrow(
       "Harness 'antigravity' does not support explicit model selection"
     );
-    expect(registry.withModel('antigravity', 'antigravity', ['--verbose'], 'model', true))
+    expect(registry.withSelection('antigravity', 'antigravity', ['--verbose'], 'model', true))
       .toEqual(['--verbose', '--model', 'model']);
   });
 
   it.each([' model', 'model ', 'mo del', ''])('rejects a non-literal model identifier: %j', (model) => {
-    expect(() => registry.withModel('codex', 'codex', [], model)).toThrow();
+    expect(() => registry.withSelection('codex', 'codex', [], model)).toThrow();
+  });
+
+  it.each([
+    ['codex', ['-c', 'model_reasoning_effort=medium']],
+    ['claude', ['--effort', 'medium']],
+    ['agy', ['--effort', 'medium']],
+    ['hermes', ['--cli', '--reasoning', 'medium']],
+  ])('adds the invocation-only effort for %s without choosing a model', (harness, effortArgs) => {
+    expect(registry.withSelection(harness, undefined, ['--model=profile', '--verbose'], undefined, false, 'medium'))
+      .toEqual(['--model=profile', '--verbose', ...effortArgs]);
+  });
+
+  it('replaces Codex effort options while preserving other config and positional arguments', () => {
+    const profile = ['--config', 'model_reasoning_effort="low"', '-c', 'approval_policy="never"',
+      '-c=model_reasoning_effort=high', '--config=model_reasoning_effort=xhigh', '-m', 'old',
+      '--', '--model', '--effort'];
+    expect(registry.withSelection('codex', 'custom', profile, 'gpt-example', true, 'medium'))
+      .toEqual(['-c', 'approval_policy="never"', '-m', 'gpt-example', '-c', 'model_reasoning_effort=medium',
+        '--', '--model', '--effort']);
+  });
+
+  it('replaces only the requested Hermes selection and preserves provider-qualified IDs', () => {
+    const profile = ['chat', '--reasoning=low', '--model', 'profile-model', '--reasoning', 'high'];
+    expect(registry.withSelection('hermes', 'custom', profile, 'provider:org/model', true))
+      .toEqual(['chat', '--reasoning=low', '--reasoning', 'high', '-m', 'provider:org/model']);
+    expect(registry.withSelection('hermes', 'custom', profile, 'provider:org/model', true, 'medium'))
+      .toEqual(['chat', '-m', 'provider:org/model', '--cli', '--reasoning', 'medium']);
+  });
+
+  it('accepts matching agy effort and rejects contradictory explicit and profile model IDs', () => {
+    expect(registry.withSelection('agy', undefined, [], 'gemini-example-high', false, 'high'))
+      .toEqual(['--model', 'gemini-example-high', '--effort', 'high']);
+    expect(() => registry.withSelection('agy', undefined, [], 'gemini-example-high', false, 'medium'))
+      .toThrow("model ID fixes effort to 'high'");
+    expect(() => registry.withSelection('agy', undefined, ['--model=gemini-example-high'], undefined, true, 'medium'))
+      .toThrow("model ID fixes effort to 'high'");
+  });
+
+  it.each([['--effort', 'medium'], ['--effort=medium']])('checks retained agy effort args %j against an explicit model pin', (...args) => {
+    expect(() => registry.withSelection('agy', undefined, args, 'gemini-example-high')).toThrow("model ID fixes effort to 'high'");
+    expect(registry.withSelection('agy', undefined, args, 'gemini-example-medium')).toEqual([...args, '--model', 'gemini-example-medium']);
+    expect(registry.withSelection('agy', undefined, args, 'gemini-example-high', false, 'high'))
+      .toEqual(['--model', 'gemini-example-high', '--effort', 'high']);
+  });
+
+  it.each([
+    { command: 'agy', child: false, modelArgs: ['-model', 'gemini-example-high'], effortArgs: ['-effort', 'medium'] },
+    { command: 'agy', child: false, modelArgs: ['-model=gemini-example-high'], effortArgs: ['-effort=medium'] },
+    { command: 'antigravity', child: true, modelArgs: ['-model', 'gemini-example-high'], effortArgs: ['-effort', 'medium'] },
+    { command: 'antigravity', child: true, modelArgs: ['-model=gemini-example-high'], effortArgs: ['-effort=medium'] },
+  ])('checks and replaces single-dash selection flags for $command ($modelArgs)', ({ command, child, modelArgs, effortArgs }) => {
+    expect(() => registry.withSelection(command, undefined, modelArgs, undefined, child, 'medium'))
+      .toThrow("model ID fixes effort to 'high'");
+    expect(() => registry.withSelection(command, undefined, effortArgs, 'gemini-example-high', child))
+      .toThrow("model ID fixes effort to 'high'");
+    expect(registry.withSelection(command, undefined, modelArgs, undefined, child, 'high'))
+      .toEqual([...modelArgs, '--effort', 'high']);
+    expect(registry.withSelection(command, undefined, effortArgs, 'gemini-example-medium', child))
+      .toEqual([...effortArgs, '--model', 'gemini-example-medium']);
+
+    const positional = ['--', '-model', 'gemini-example-low', '-effort=low'];
+    const profile = [...modelArgs, '--verbose', ...effortArgs, ...positional];
+    expect(registry.withSelection(command, undefined, profile, 'gemini-example-medium', child, 'medium'))
+      .toEqual(['--verbose', '--model', 'gemini-example-medium', '--effort', 'medium', ...positional]);
+  });
+
+  it('limits single-dash model and effort recognition to agy-compatible harnesses', () => {
+    const args = ['-model=profile', '-effort', 'low'];
+    expect(registry.withSelection('claude', undefined, args, 'sonnet', false, 'medium'))
+      .toEqual([...args, '--model', 'sonnet', '--effort', 'medium']);
+  });
+
+  it('pins classic Hermes only for an explicit effort, before the end of options', () => {
+    const args = ['chat', '--', '--tui'];
+    expect(registry.withSelection('hermes', undefined, args, undefined)).toEqual(args);
+    expect(registry.withSelection('hermes', undefined, args, undefined, false, 'high'))
+      .toEqual(['chat', '--cli', '--reasoning', 'high', '--', '--tui']);
+  });
+
+  it.each(['--tui', '--native', '--tui-native'])('rejects Hermes effort with explicit %s and respects native --cli precedence', (flag) => {
+    expect(() => registry.withSelection('hermes', undefined, ['chat', flag], undefined, false, 'high')).toThrow('requires classic chat');
+    expect(registry.withSelection('hermes', undefined, ['chat', flag, '--cli'], undefined, false, 'high'))
+      .toEqual(['chat', flag, '--cli', '--reasoning', 'high']);
+    expect(registry.withSelection('hermes', undefined, ['chat', flag], 'org/model')).toEqual(['chat', flag, '-m', 'org/model']);
+  });
+
+  it.each(['', ' medium', 'invalid', 'ultra'])('rejects invalid Claude effort %j', (effort) => {
+    expect(() => registry.withSelection('claude', undefined, [], undefined, false, effort)).toThrow('Invalid effort');
+  });
+
+  it('rejects effort on an unsupported harness even when no model was requested', () => {
+    expect(() => registry.withSelection('opencode', undefined, [], undefined, true, 'medium'))
+      .toThrow('does not support explicit effort selection');
   });
 
   describe('withSessionId', () => {

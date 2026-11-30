@@ -31,7 +31,8 @@ COMMANDS:
     --project <id>              Project identifier (required)
     --task "<description>"      Task description (required)
     [--agent <id>]              Agent harness (e.g. codex, local:codex)
-    [--model <id>]              Exact model ID (omit for harness default)
+    [--model <id>]              Model ID or harness alias (omit for profile behavior)
+    [--effort <level>]          Reasoning effort for this invocation
     [--origin-issue <url>]      Optional originating GitHub issue URL
     [--server <id>]             Target server (default: local)
     [--branch <branch>]         Base git branch
@@ -47,7 +48,8 @@ COMMANDS:
     --parent <id>               Parent session ID (defaults to $SPAWNEA_SESSION_ID)
     --task "<description>"      Task description (required)
     [--agent <id>]              Harness (defaults to parent harness)
-    [--model <id>]              Exact model ID (omit for harness default)
+    [--model <id>]              Model ID or harness alias (omit for profile behavior)
+    [--effort <level>]          Reasoning effort for this invocation
     [--origin-issue <url>]      Optional originating GitHub issue URL
     [--workspace <type>]        Workspace: same-project | new-worktree (default: same-project)
     [--branch <branch>]         Base git branch on origin for new-worktree
@@ -279,7 +281,9 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
           const agent = typeof parsed.flags.agent === 'string' ? parsed.flags.agent : undefined;
           const server = typeof parsed.flags.server === 'string' ? parsed.flags.server : undefined;
           const model = typeof parsed.flags.model === 'string' ? parsed.flags.model : undefined;
-          if (parsed.flags.model !== undefined && !model?.trim()) throw new Error('--model requires a non-empty exact model ID');
+          const effort = typeof parsed.flags.effort === 'string' ? parsed.flags.effort : undefined;
+          if (parsed.flags.model !== undefined && !model?.trim()) throw new Error('--model requires a non-empty model ID');
+          if (parsed.flags.effort !== undefined && !effort?.trim()) throw new Error('--effort requires a non-empty level');
           if (parsed.flags['origin-issue'] !== undefined && (typeof parsed.flags['origin-issue'] !== 'string' || !parsed.flags['origin-issue'].trim())) throw new Error('--origin-issue requires a URL');
           const branch = typeof parsed.flags.branch === 'string' ? parsed.flags.branch : undefined;
           const worktree = parsed.flags['no-worktree'] ? false : true;
@@ -298,6 +302,7 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
             task,
             agent,
             model,
+            effort,
             server,
             branch,
             worktree,
@@ -346,6 +351,9 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
             throw new Error('--branch requires --workspace new-worktree');
           }
           const model = typeof parsed.flags.model === 'string' ? parsed.flags.model : undefined;
+          const effort = typeof parsed.flags.effort === 'string' ? parsed.flags.effort : undefined;
+          if (parsed.flags.model !== undefined && !model?.trim()) throw new Error('--model requires a non-empty model ID');
+          if (parsed.flags.effort !== undefined && !effort?.trim()) throw new Error('--effort requires a non-empty level');
           if (parsed.flags['origin-issue'] !== undefined && (typeof parsed.flags['origin-issue'] !== 'string' || !parsed.flags['origin-issue'].trim())) throw new Error('--origin-issue requires a URL');
           const clientRequestId = typeof parsed.flags['request-id'] === 'string'
             ? parsed.flags['request-id']
@@ -363,6 +371,7 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
             workspace,
             name,
             model,
+            effort,
             baseBranch: branch,
             clientRequestId,
             timeoutMs,

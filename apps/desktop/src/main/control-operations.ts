@@ -38,7 +38,7 @@ export function classifyControlError(error: unknown): { code: ControlErrorCode; 
         ? 'conflict'
         : normalized.includes('did not become ready') || normalized.includes('not available for prompt delivery')
           ? 'needs_human'
-          : normalized.includes('cannot be empty') || normalized.includes('must be 120 characters or fewer') || normalized.includes('does not support explicit model selection') || normalized.includes('invalid maxbytes')
+          : normalized.includes('cannot be empty') || normalized.includes('must be 120 characters or fewer') || normalized.includes('does not support explicit model selection') || normalized.includes('does not support explicit effort selection') || normalized.startsWith('invalid effort') || normalized.startsWith('model must contain') || normalized.includes('invalid maxbytes')
             ? 'invalid_request'
             : 'operation_failed';
   return { code, message };
@@ -237,7 +237,7 @@ export function createControlOperations(
     ),
     op(
       'spawnea_status',
-      'Get detailed session information including worktree, requested model choice, and status.',
+      'Get detailed session information including worktree, requested choices, and live harness selections.',
       z.object({ sessionId: sessionIdSchema }),
       async ({ sessionId }) => {
         const state = await control.getState();
@@ -254,7 +254,8 @@ export function createControlOperations(
         if (!session) {
           throw new Error(`Session '${sessionId}' not found`);
         }
-        return { apiVersion: state.apiVersion, session };
+        const observed = await control.observeHarnessSelection(session.id);
+        return { apiVersion: state.apiVersion, session: { ...session, ...observed } };
       },
     ),
     op(
@@ -271,6 +272,7 @@ export function createControlOperations(
         worktreePath: z.string().trim().min(1).optional(),
         clientRequestId: z.string().min(1).max(120).optional(),
         model: z.string().regex(MODEL_ID_PATTERN).optional(),
+        effort: z.string().min(1).max(16).optional(),
       }),
       async (request) => {
         if (isScoped || !('createRootSession' in control)) {
@@ -318,6 +320,7 @@ export function createControlOperations(
           useWorktree: request.worktreePath ? false : (request.useWorktree ?? true),
           worktreePath: request.worktreePath,
           model: request.model,
+          effort: request.effort,
         }, { allowRemoteHost: true });
       },
     ),
@@ -334,6 +337,7 @@ export function createControlOperations(
         serverId: z.string().min(1).max(200).optional(),
         projectId: z.string().min(1).max(240).optional(),
         model: z.string().trim().regex(MODEL_ID_PATTERN).optional(),
+        effort: z.string().min(1).max(16).optional(),
         initialPrompt: z.string().min(1).max(32_000).optional(),
         clientRequestId: z.string().min(1).max(120).optional(),
         baseBranch: z.string().trim().min(1).max(240).optional(),

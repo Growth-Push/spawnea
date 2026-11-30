@@ -59,6 +59,7 @@ export function toSession(row: SessionRow): Session {
     status: row.status,
     creationSource: row.creationSource,
     requestedModel: row.requestedModel ?? undefined,
+    requestedEffort: row.requestedEffort ?? undefined,
     isExternal: row.isExternal ?? false,
     savedTopology: row.savedTopology
       ? {

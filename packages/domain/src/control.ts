@@ -35,6 +35,9 @@ export interface ControlSessionView {
   status: SessionStatus;
   creationSource: 'ui' | 'control';
   requestedModel?: string;
+  requestedEffort?: string;
+  effectiveModel?: string;
+  effectiveEffort?: string;
   originIssueUrl?: string;
   active: boolean;
   activeTab?: ControlWorkspaceTab;
@@ -191,6 +194,7 @@ export interface ControlCreateChildSessionRequest {
   serverId?: string;
   projectId?: string;
   model?: string;
+  effort?: string;
   initialPrompt?: string;
   baseBranch?: string;
 }

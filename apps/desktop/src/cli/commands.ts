@@ -63,6 +63,9 @@ export async function getSessionStatus(
   console.log(`Project:      ${session.project?.name || session.project?.id || '-'}`);
   console.log(`Harness:      ${session.harness?.name || session.harness?.command || '-'}`);
   console.log(`Model requested: ${session.requestedModel || 'Harness default / not recorded'}`);
+  console.log(`Effort requested: ${session.requestedEffort || 'Harness default / not recorded'}`);
+  console.log(`Model observed: ${session.effectiveModel || 'Unconfirmed'}`);
+  console.log(`Effort observed: ${session.effectiveEffort || 'Unconfirmed'}`);
   if (session.parentSessionId) {
     console.log(`Parent:       ${session.parentSessionId}`);
   }
@@ -86,6 +89,7 @@ export interface CreateSessionOptions extends OutputOptions {
   worktreePath?: string;
   clientRequestId?: string;
   model?: string;
+  effort?: string;
   timeoutMs?: number;
 }
 
@@ -107,6 +111,7 @@ export async function createSession(client: ControlCliClient, options: CreateSes
     worktreePath: options.worktreePath,
     clientRequestId: options.clientRequestId,
     model: options.model,
+    effort: options.effort,
   }, options.timeoutMs);
 
   if (options.json) {
@@ -131,6 +136,7 @@ export interface CreateChildOptions extends OutputOptions {
   workspace?: 'same-project' | 'new-worktree';
   name?: string;
   model?: string;
+  effort?: string;
   initialPrompt?: string;
   clientRequestId?: string;
   timeoutMs?: number;
@@ -150,6 +156,7 @@ export async function createChild(client: ControlCliClient, options: CreateChild
     workspace: options.workspace ?? 'same-project',
     name: options.name,
     model: options.model,
+    effort: options.effort,
     initialPrompt: options.initialPrompt,
     clientRequestId: options.clientRequestId,
     baseBranch: options.baseBranch ?? options.branch,

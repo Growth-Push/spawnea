@@ -87,6 +87,7 @@ export const SessionContextFileSchema = z
     childAlias: z.string().min(1).optional(),
     creationSource: SessionCreationSourceSchema.optional(),
     requestedModel: z.string().optional(),
+    requestedEffort: z.string().optional(),
     isExternal: z.boolean().optional(),
     savedTopology: SessionTopologySnapshotSchema.optional(),
     agentSessionId: z.string().optional(),

@@ -34,6 +34,7 @@ export interface CreateSessionInput {
   worktreePath?: string;
   /** Exact per-session model override; omitted means the configured harness default. */
   model?: string;
+  effort?: string;
 }
 
 /** Renderer-only launch intent; initialPrompt is sent separately after creation. */
@@ -53,6 +54,7 @@ export interface CreateChildSessionInput {
   serverId?: string;
   projectId?: string;
   model?: string;
+  effort?: string;
   baseBranch?: string;
 }
 
