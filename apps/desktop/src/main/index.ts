@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, ipcMain, shell, dialog, type WebContents } from 'electron';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { mkdir, rm as rmAsync, writeFile } from 'node:fs/promises';
 import { createDatabase, createRepositories, DashboardHistoryRepository, type Repositories } from '@spawnea/db';
@@ -38,6 +38,7 @@ import { MobileApiServer } from './mobile-api-server.js';
 import { isControlEnabled } from './control-config.js';
 import { getOriginalProcessPath, initializeProcessPath } from './process-path.js';
 import { getCliPathStatus, installCliInPath } from './cli-path-installer.js';
+import { SubscriptionUsageService, handleUsageGetProvider } from './subscription-usage-service.js';
 import { parseProfileFromArgs, initializeActiveCatalogPath, resolveSpawneaUserDataPath } from './product-paths.js';
 import { resolveDesktopRuntimePaths } from './runtime-paths.js';
 import {
@@ -123,6 +124,7 @@ let agentControlService: AgentControlService | null = null;
 let stateRulesStatus: StateRulesStatus | null = null;
 let controlGateway: ControlGateway | null = null;
 let mobileApiServer: MobileApiServer | null = null;
+let mainRendererUrl: string | undefined;
 let mainWindowRef: BrowserWindow | null = null;
 let shutdownPromise: Promise<void> | null = null;
 let shutdownComplete = false;
@@ -569,6 +571,25 @@ function registerIpcHandlers(
       throw new Error('Unauthorized app:getActiveProfile sender');
     }
     return activeProfile ?? null;
+  });
+
+  const usageService = new SubscriptionUsageService({
+    getCatalog: () => catManager.getActiveCatalog(),
+  });
+  function assertUsageSender(event: Electron.IpcMainInvokeEvent): void {
+    if (!mainWindowRef || mainWindowRef.isDestroyed() ||
+        event.sender !== mainWindowRef.webContents || event.senderFrame !== event.sender.mainFrame ||
+        event.senderFrame?.url.split(/[?#]/, 1)[0] !== mainRendererUrl) {
+      throw new Error('Unauthorized subscription usage request');
+    }
+  }
+  ipcMain.handle('usage:listProviders', async (event) => {
+    assertUsageSender(event);
+    return usageService.listProviders();
+  });
+  ipcMain.handle('usage:getProvider', async (event, provider: unknown, options?: unknown) => {
+    assertUsageSender(event);
+    return handleUsageGetProvider(usageService, provider, options);
   });
 
   // Session Lifecycle & Status Supervision
@@ -1086,8 +1107,10 @@ function createWindow(): void {
   if (process.env['ELECTRON_RENDERER_URL']) {
     const rendererUrl = new URL(process.env['ELECTRON_RENDERER_URL']);
     rendererUrl.searchParams.set('spawneaLogFile', logFilePath);
+    mainRendererUrl = rendererUrl.href.split(/[?#]/, 1)[0];
     mainWindow.loadURL(rendererUrl.toString());
   } else {
+    mainRendererUrl = pathToFileURL(rendererPath).href;
     mainWindow.loadFile(rendererPath, { query: { spawneaLogFile: logFilePath } });
   }
 

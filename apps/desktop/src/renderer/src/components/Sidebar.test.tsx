@@ -1405,4 +1405,23 @@ describe('Sidebar child summary, refresh border and Needs Input emphasis', () =>
     expect(active.className).toContain('bg-zinc-600');
     expect(active.className).toContain('ring-purple-400/40');
   });
+
+  it('invokes onOpenUsageModal when the bottom-left usage button is clicked', () => {
+    const onOpenUsageModal = vi.fn();
+    render(
+      <Sidebar
+        sessions={[]}
+        servers={[]}
+        projects={[]}
+        agents={[]}
+        activeSessionId={null}
+        onSelectSession={vi.fn()}
+        onOpenCreateModal={vi.fn()}
+        onRefresh={vi.fn()}
+        onOpenUsageModal={onOpenUsageModal}
+      />
+    );
+    fireEvent.click(screen.getByTestId('sidebar-usage-button'));
+    expect(onOpenUsageModal).toHaveBeenCalledTimes(1);
+  });
 });
