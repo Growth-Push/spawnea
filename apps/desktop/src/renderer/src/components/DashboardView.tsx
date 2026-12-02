@@ -17,6 +17,7 @@ import {
   Copy,
 } from 'lucide-react';
 import { needsAttention, sessionForest, type ActivitySample } from './session-overview';
+import { sessionStatusPresentation } from './StatusBadge';
 import { ActivityChart, HistoryChart } from './ActivityChart';
 import { sessionTableRows, sessionTableTsv } from './dashboard-table';
 
@@ -52,34 +53,22 @@ function formatRelativeTime(dateInput: Date | string | number): string {
 }
 
 function StatusPill({ status }: { status: Session['status'] }) {
+  if (status === 'working' || status === 'starting' || status === 'idle' || status === 'needs_input') {
+    const presentation = sessionStatusPresentation[status === 'starting' ? 'working' : status];
+    return (
+      <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${presentation.badge}`}>
+        <span className={`w-1.5 h-1.5 rounded-full ${presentation.dot} ${status === 'working' || status === 'starting' ? 'animate-pulse' : ''}`} />
+        {status === 'needs_input' ? 'Needs input' : presentation.label}
+      </span>
+    );
+  }
+
   switch (status) {
-    case 'working':
-    case 'starting':
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-          Working
-        </span>
-      );
-    case 'needs_input':
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-          Needs input
-        </span>
-      );
     case 'error':
       return (
         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20">
           <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
           Error
-        </span>
-      );
-    case 'idle':
-      return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-zinc-800 text-zinc-400 border border-zinc-700/50">
-          <span className="w-1.5 h-1.5 rounded-full bg-zinc-400" />
-          Idle
         </span>
       );
     case 'done':
@@ -195,7 +184,7 @@ export function DashboardView(props: Props) {
   const workingSessions = all.filter((s) => s.status === 'working' || s.status === 'starting').length;
   const needInputSessions = all.filter((s) => s.status === 'needs_input').length;
   const errorSessions = all.filter((s) => s.status === 'error').length;
-  const idleSessions = all.filter((s) => s.status === 'idle' || s.status === 'done' || s.status === 'disconnected').length;
+  const inactiveSessions = all.filter((s) => s.status === 'idle' || s.status === 'done' || s.status === 'disconnected').length;
   const hostsCount = new Set(all.map((s) => s.serverId)).size;
   const projectsCount = new Set(all.map((s) => s.projectId)).size;
 
@@ -362,10 +351,10 @@ export function DashboardView(props: Props) {
         <div className="rounded-xl border border-zinc-800/80 bg-[#111620] p-3.5 flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
+              <span className={`w-2.5 h-2.5 rounded-full ${sessionStatusPresentation.working.dot}`} />
               <span className="text-2xl font-bold text-white">{workingSessions}</span>
             </div>
-            <Play className="w-4 h-4 text-emerald-400/70" />
+            <Play className={`w-4 h-4 opacity-70 ${sessionStatusPresentation.working.icon}`} />
           </div>
           <span className="text-xs text-zinc-400 font-medium mt-1">Working</span>
         </div>
@@ -374,10 +363,10 @@ export function DashboardView(props: Props) {
         <div className="rounded-xl border border-zinc-800/80 bg-[#111620] p-3.5 flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
+              <span className={`w-2.5 h-2.5 rounded-full ${sessionStatusPresentation.needs_input.dot}`} />
               <span className="text-2xl font-bold text-white">{needInputSessions}</span>
             </div>
-            <Pause className="w-4 h-4 text-amber-400/70" />
+            <Pause className={`w-4 h-4 opacity-70 ${sessionStatusPresentation.needs_input.icon}`} />
           </div>
           <span className="text-xs text-zinc-400 font-medium mt-1">Need input</span>
         </div>
@@ -394,16 +383,16 @@ export function DashboardView(props: Props) {
           <span className="text-xs text-zinc-400 font-medium mt-1">Error</span>
         </div>
 
-        {/* Card 5: Idle */}
+        {/* Card 5: Inactive */}
         <div className="rounded-xl border border-zinc-800/80 bg-[#111620] p-3.5 flex flex-col justify-between">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-zinc-400" />
-              <span className="text-2xl font-bold text-white">{idleSessions}</span>
+              <span className="text-2xl font-bold text-white">{inactiveSessions}</span>
             </div>
             <CircleDot className="w-4 h-4 text-zinc-400/70" />
           </div>
-          <span className="text-xs text-zinc-400 font-medium mt-1">Idle</span>
+          <span className="text-xs text-zinc-400 font-medium mt-1">Inactive</span>
         </div>
 
         {/* Card 6: Infrastructure */}

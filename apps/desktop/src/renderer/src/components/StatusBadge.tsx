@@ -10,6 +10,30 @@ import {
   MessageSquare,
 } from 'lucide-react';
 
+export const sessionStatusPresentation = {
+  working: {
+    label: 'Working',
+    badge: 'text-amber-400 bg-amber-500/10 border-amber-500/30',
+    tooltip: 'border-amber-500/40 text-amber-300',
+    dot: 'bg-amber-400',
+    icon: 'text-amber-400',
+  },
+  idle: {
+    label: 'Idle',
+    badge: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30',
+    tooltip: 'border-emerald-500/40 text-emerald-300',
+    dot: 'bg-emerald-400',
+    icon: 'text-emerald-400',
+  },
+  needs_input: {
+    label: 'Needs Input',
+    badge: 'text-purple-300 bg-purple-500/15 border-purple-500/40',
+    tooltip: 'border-purple-500/50 text-purple-200',
+    dot: 'bg-purple-400',
+    icon: 'text-purple-400',
+  },
+} as const;
+
 interface StatusBadgeProps {
   status: SessionStatus;
   isFocused?: boolean;
@@ -41,9 +65,9 @@ export function StatusBadge({
   isRefreshing = false,
   emphasizeNeedsInput = false,
 }: StatusBadgeProps): React.JSX.Element {
-  let label = 'Idle';
-  let colorClass = 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30';
-  let tooltipColorClass = 'border-emerald-500/40 text-emerald-300';
+  let label: string;
+  let colorClass: string;
+  let tooltipColorClass: string;
   let Icon = CheckCircle2;
   let animClass = '';
   let ringAnimClass = '';
@@ -61,22 +85,20 @@ export function StatusBadge({
       break;
 
     case 'working':
-      // 1. Working -> Yellow
-      label = 'Working';
-      colorClass = 'text-amber-400 bg-amber-500/10 border-amber-500/30';
-      tooltipColorClass = 'border-amber-500/40 text-amber-300';
+      label = sessionStatusPresentation.working.label;
+      colorClass = sessionStatusPresentation.working.badge;
+      tooltipColorClass = sessionStatusPresentation.working.tooltip;
       Icon = Radio;
       animClass = 'animate-pulse';
       ringAnimClass = 'border-dashed border-amber-400 animate-[spin_4s_linear_infinite]';
       break;
 
     case 'needs_input':
-      // 2. Input Required -> Violet
-      label = 'Needs Input';
+      label = sessionStatusPresentation.needs_input.label;
       colorClass = emphasizeNeedsInput
         ? 'text-white bg-violet-600 border-violet-400'
-        : 'text-purple-300 bg-purple-500/15 border-purple-500/40';
-      tooltipColorClass = 'border-purple-500/50 text-purple-200';
+        : sessionStatusPresentation.needs_input.badge;
+      tooltipColorClass = sessionStatusPresentation.needs_input.tooltip;
       Icon = MessageSquare;
       animClass = !isSeen ? 'animate-pulse' : '';
       ringAnimClass = !isSeen
@@ -113,10 +135,9 @@ export function StatusBadge({
 
     case 'idle':
     default:
-      // 3. Idle -> Green
-      label = 'Idle';
-      colorClass = 'text-emerald-400 bg-emerald-500/10 border-emerald-500/30';
-      tooltipColorClass = 'border-emerald-500/40 text-emerald-300';
+      label = sessionStatusPresentation.idle.label;
+      colorClass = sessionStatusPresentation.idle.badge;
+      tooltipColorClass = sessionStatusPresentation.idle.tooltip;
       Icon = Clock;
       break;
   }

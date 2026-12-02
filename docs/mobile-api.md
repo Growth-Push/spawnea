@@ -127,8 +127,6 @@ All JSON responses include `"apiVersion": "v1"`.
       {
         "id": "sess-123",
         "name": "Backend feature",
-        "parentSessionId": null,
-        "childAlias": null,
         "task": "Implement feature",
         "host": { "id": "local", "name": "Local Workstation" },
         "project": { "id": "proj-1", "name": "Spawnea" },
@@ -136,7 +134,8 @@ All JSON responses include `"apiVersion": "v1"`.
         "worktree": { "managed": true, "path": "/path/to/worktree", "branch": "feature-x", "baseBranch": "main" },
         "tmuxSessionName": "spawnea-sess-123",
         "status": "idle",
-        "active": true,
+        "creationSource": "ui",
+        "active": false,
         "createdAt": "2026-11-04T12:00:00.000Z",
         "lastActivityAt": "2026-11-04T12:05:00.000Z"
       }
@@ -146,13 +145,36 @@ All JSON responses include `"apiVersion": "v1"`.
 
 ### 2. Session Detail
 - **Endpoint:** `GET /api/v1/sessions/:id`
-- **Response:**
+- **Response:** The same session fields as the list, with `pullRequestUrls` added inside `session`.
   ```json
   {
     "apiVersion": "v1",
-    "session": { ... }
+    "session": {
+      "id": "sess-123",
+      "name": "Backend feature",
+      "task": "Implement feature",
+      "host": { "id": "local", "name": "Local Workstation" },
+      "project": { "id": "proj-1", "name": "Spawnea" },
+      "harness": { "id": "local:codex", "name": "Codex", "command": "codex" },
+      "worktree": { "managed": true, "path": "/path/to/worktree", "branch": "feature-x", "baseBranch": "main" },
+      "tmuxSessionName": "spawnea-sess-123",
+      "status": "idle",
+      "creationSource": "ui",
+      "originIssueUrl": "https://github.com/example/widget/issues/42",
+      "pullRequestUrls": [
+        "https://github.com/example/widget/pull/7",
+        "https://github.com/example/widget/pull/17"
+      ],
+      "active": false,
+      "createdAt": "2026-11-04T12:00:00.000Z",
+      "lastActivityAt": "2026-11-04T12:05:00.000Z"
+    }
   }
   ```
+- `originIssueUrl` is the optional origin issue string already returned in the list and detail. It is omitted when unset.
+- `pullRequestUrls` is an array of unique canonical `https://github.com/<owner>/<repo>/pull/<number>` strings from the requested session's retained links. A successful lookup with no eligible references returns an empty array. If the link repository is unavailable or the lookup fails, the response omits the field and preserves the original session fields. The array is absent from the list and local control responses.
+- Older v1 clients can ignore the added field. Clients using the field can treat an absent array as unavailable and still show the optional origin issue. Earlier Desktop versions also omit the array.
+- Unknown sessions return `404 not_found`.
 
 ### 3. Current Output
 - **Endpoint:** `GET /api/v1/sessions/:id/output?lines=200`

@@ -490,9 +490,19 @@ export class MobileApiServer {
       sendError(res, 404, 'not_found', `Session '${sessionId}' not found`);
       return;
     }
+    let pullRequestUrls: string[] | undefined;
+    const github = this.repositories?.github;
+    if (github) {
+      try {
+        const links = await github.readRetainedLinks(session.id);
+        pullRequestUrls = [...new Set(links.filter((link) => link.kind === 'pull').map((link) => link.url))];
+      } catch {
+        this.logger.warn('Retained pull request links unavailable for mobile session detail');
+      }
+    }
     sendJson(res, 200, {
       apiVersion: SPAWNEA_CONTROL_API_VERSION,
-      session,
+      session: { ...session, pullRequestUrls },
     });
   }
 

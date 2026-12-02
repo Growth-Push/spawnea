@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import type { Session, ParentCloseAction } from '@spawnea/domain';
 import { GIT_LOCK_BLOCKED_MARKER } from '@spawnea/domain';
 import { AlertTriangle, X, ArrowUpRight, Trash2 } from 'lucide-react';
+import { sessionStatusPresentation } from './StatusBadge';
 
 interface CloseParentModalProps {
   isOpen: boolean;
@@ -199,7 +200,13 @@ export function CloseParentModal({
                     </span>
                   )}
                 </div>
-                <span className="text-[10px] text-zinc-500 capitalize ml-2">{child.status}</span>
+                {child.status === 'working' || child.status === 'idle' || child.status === 'needs_input' ? (
+                  <span className={`text-[10px] ml-2 ${sessionStatusPresentation[child.status].icon}`}>
+                    {sessionStatusPresentation[child.status].label}
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-zinc-500 capitalize ml-2">{child.status}</span>
+                )}
               </div>
             ))}
           </div>

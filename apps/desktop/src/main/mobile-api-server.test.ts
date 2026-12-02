@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDatabase, createRepositories, type Repositories } from '@spawnea/db';
+import { createDatabase, createRepositories, sessionLinks, type Repositories } from '@spawnea/db';
 import { createLogger, type Session, type SessionHistoryQuery, type SessionHistoryResult } from '@spawnea/domain';
 import { PromptSubmissionError } from '@spawnea/hosts';
 import { ClaudeHistoryReader, CodexHistoryReader, encodeClaudeProjectPath } from '@spawnea/state';
@@ -414,6 +414,8 @@ describe('MobileApiServer', () => {
       expect(data1.apiVersion).toBe('v1');
       expect(data1.session.id).toBe('sess-100');
       expect(data1.session.task).toBe('Detail Task');
+      expect(data1.session.pullRequestUrls).toEqual([]);
+      expect(data1.session).not.toHaveProperty('originIssueUrl');
 
       // Not found
       const res2 = await fetch(`${baseUrl}/api/v1/sessions/unknown-session`, {
@@ -422,6 +424,115 @@ describe('MobileApiServer', () => {
       expect(res2.status).toBe(404);
       const data2 = await jsonBody(res2);
       expect(data2.error.code).toBe('not_found');
+    });
+
+    it('projects unique canonical PR URLs and skips malformed SQLite values without writing links', async () => {
+      const originIssueUrl = 'https://github.com/example/widget/issues/42';
+      await repositories.sessions.save(mockSession('linked', { originIssueUrl }));
+      await repositories.sessions.save(mockSession('other'));
+
+      const createdAt = new Date('2026-11-04T12:00:00.000Z');
+      const links = [
+        { url: 'https://github.com/Example/Widget/pull/7/?tab=checks', kind: 'pull', source: 'task' },
+        { url: 'https://github.com/example/widget/pull/7', kind: 'pull', source: 'prompt' },
+        { url: 'https://github.com/example/other/pull/17#discussion', kind: 'pull', source: 'output' },
+        { url: 'http://github.com/example/widget/pull/8', kind: 'pull', source: 'task' },
+        { url: 'https://github.com.example.test/example/widget/pull/9', kind: 'pull', source: 'task' },
+        { url: 'https://github.com/example/widget/pull/10/files', kind: 'pull', source: 'task' },
+        { url: 'https://github.com/example/widget/pull/11', kind: 'issue', source: 'task' },
+        { url: originIssueUrl, kind: 'issue', source: 'task' },
+        { url: 'https://github.com/example/widget', kind: 'repository', source: 'task' },
+      ];
+      database.db.insert(sessionLinks).values([
+        ...links.map((link) => ({ ...link, sessionId: 'linked', createdAt })),
+        { sessionId: 'other', url: 'https://github.com/example/widget/pull/99', kind: 'pull', source: 'task', createdAt },
+      ]).run();
+      database.sqlite.prepare(
+        'INSERT INTO session_links (session_id, url, kind, source, created_at) VALUES (?, ?, ?, ?, ?)'
+      ).run('linked', Buffer.from('https://github.com/example/widget/pull/12'), 'pull', 'task', createdAt.getTime());
+      const before = database.db.select().from(sessionLinks).all();
+      expect(before.some((link) => Buffer.isBuffer(link.url))).toBe(true);
+      const { baseUrl } = await createAndStartServer();
+      const headers = { Authorization: `Bearer ${rawSecretKey}` };
+
+      const res = await fetch(`${baseUrl}/api/v1/sessions/linked`, { headers });
+      expect(res.status).toBe(200);
+      expect((await jsonBody(res)).session).toMatchObject({
+        id: 'linked',
+        originIssueUrl,
+        pullRequestUrls: [
+          'https://github.com/example/widget/pull/7',
+          'https://github.com/example/other/pull/17',
+        ],
+      });
+
+      const other = await fetch(`${baseUrl}/api/v1/sessions/other`, { headers });
+      expect(other.status).toBe(200);
+      expect((await jsonBody(other)).session.pullRequestUrls).toEqual(['https://github.com/example/widget/pull/99']);
+
+      const list = await fetch(`${baseUrl}/api/v1/sessions`, { headers });
+      expect(list.status).toBe(200);
+      const { sessions } = await jsonBody(list);
+      expect(sessions.find((session: Session) => session.id === 'linked')).toHaveProperty('originIssueUrl', originIssueUrl);
+      expect(sessions.every((session: Session) => !Object.hasOwn(session, 'pullRequestUrls'))).toBe(true);
+      expect(database.db.select().from(sessionLinks).all()).toEqual(before);
+    });
+
+    it('omits unavailable PR links and returns an empty array after a successful empty lookup', async () => {
+      const originIssueUrl = 'https://github.com/example/widget/issues/42';
+      await repositories.sessions.save(mockSession('linked', { originIssueUrl }));
+      const available = await createAndStartServer();
+      const unavailable = await createAndStartServer({}, { repositories: { ...repositories, github: undefined } });
+      const headers = { Authorization: `Bearer ${rawSecretKey}` };
+
+      const empty = await fetch(`${available.baseUrl}/api/v1/sessions/linked`, { headers });
+      expect(empty.status).toBe(200);
+      const { session: { pullRequestUrls, ...originalSession } } = await jsonBody(empty);
+      expect(pullRequestUrls).toEqual([]);
+      expect(originalSession.originIssueUrl).toBe(originIssueUrl);
+
+      const omitted = await fetch(`${unavailable.baseUrl}/api/v1/sessions/linked`, { headers });
+      expect(omitted.status).toBe(200);
+      expect(await jsonBody(omitted)).toEqual({ apiVersion: 'v1', session: originalSession });
+    });
+
+    it('preserves detail and the origin issue when the retained link table cannot be read', async () => {
+      const originIssueUrl = 'https://github.com/example/widget/issues/42';
+      const pullRequestUrl = 'https://github.com/example/widget/pull/7';
+      await repositories.sessions.save(mockSession('linked', { originIssueUrl }));
+      await repositories.github!.addLink({
+        sessionId: 'linked', url: pullRequestUrl, kind: 'pull', source: 'task', createdAt: new Date(),
+      });
+      const logger = createLogger('MobileApiTest');
+      const warn = vi.spyOn(logger, 'warn');
+      const { baseUrl } = await createAndStartServer({}, { logger });
+      const url = `${baseUrl}/api/v1/sessions/linked`;
+      const headers = { Authorization: `Bearer ${rawSecretKey}` };
+      const warm = await fetch(url, { headers });
+      expect(warm.status).toBe(200);
+      const { session: { pullRequestUrls, ...originalSession } } = await jsonBody(warm);
+      expect(pullRequestUrls).toEqual([pullRequestUrl]);
+      expect(originalSession.originIssueUrl).toBe(originIssueUrl);
+
+      database.sqlite.exec('ALTER TABLE session_links RENAME TO unavailable_session_links');
+      const totalChanges = database.sqlite.prepare('SELECT total_changes() AS n');
+      const before = totalChanges.get();
+      const detail = await fetch(url, { headers });
+      expect(detail.status).toBe(200);
+      expect(await jsonBody(detail)).toEqual({ apiVersion: 'v1', session: originalSession });
+      expect(totalChanges.get()).toEqual(before);
+      expect(warn.mock.calls).toEqual([['Retained pull request links unavailable for mobile session detail']]);
+
+      database.sqlite.exec('ALTER TABLE unavailable_session_links RENAME TO session_links');
+      const recovered = await fetch(url, { headers });
+      expect(recovered.status).toBe(200);
+      expect((await jsonBody(recovered)).session.pullRequestUrls).toEqual([pullRequestUrl]);
+      await repositories.sessions.delete('linked');
+      expect((await fetch(url, { headers })).status).toBe(404);
+      await repositories.sessions.save(mockSession('linked'));
+      const recreated = await fetch(url, { headers });
+      expect(recreated.status).toBe(200);
+      expect((await jsonBody(recreated)).session.pullRequestUrls).toEqual([]);
     });
 
     it('returns 400 invalid_request when session ID contains malformed percent-encoding', async () => {
