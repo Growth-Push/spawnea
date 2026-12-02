@@ -13,3 +13,7 @@ overrides:
   brace-expansion@5: 5.0.12
   undici@6: 6.29.1
   source-map-js: 1.2.2
+  # These exact consumers are covered by the tar 8 compatibility patches.
+  'app-builder-lib@26.15.3>tar': 8.0.2
+  'app-builder-lib@26.18.0>tar': 8.0.2
+  'node-gyp@12.4.0>tar': 8.0.2
