@@ -11,7 +11,7 @@ import type {
   StateFeedbackReport,
   StateFeedbackResult,
 } from '@spawnea/domain';
-import { StatusBadge } from './StatusBadge';
+import { StatusBadge, sessionStatusPresentation } from './StatusBadge';
 import {
   MessageSquarePlus,
   X,
@@ -51,21 +51,21 @@ const STATUS_OPTIONS: {
     label: 'Working / Busy',
     desc: 'Generating output or executing code actively',
     icon: Play,
-    color: 'text-amber-400 border-amber-500/30 bg-amber-500/10',
+    color: sessionStatusPresentation.working.badge,
   },
   {
     status: 'needs_input',
     label: 'Needs Input',
     desc: 'Waiting for interactive user prompt / confirmation',
     icon: Hand,
-    color: 'text-rose-400 border-rose-500/30 bg-rose-500/10',
+    color: sessionStatusPresentation.needs_input.badge,
   },
   {
     status: 'idle',
     label: 'Idle',
     desc: 'At prompt or ready for next instruction',
     icon: Clock,
-    color: 'text-zinc-300 border-zinc-500/30 bg-zinc-500/10',
+    color: sessionStatusPresentation.idle.badge,
   },
   {
     status: 'done',

@@ -22,6 +22,28 @@ const movePointer = (chart: Element, x: number, y = 0) => {
 };
 afterEach(cleanup);
 describe('Dashboard', () => {
+  it('shows a neutral inactive count and reserves status colors for the session table', () => {
+    const disconnected = session('lost connection', { status: 'disconnected' });
+    const view = render(<DashboardView {...props} sessions={[disconnected]} />);
+    const inactiveCard = screen.getByText('Inactive').parentElement!;
+    expect(within(inactiveCard).getByText('1')).toBeTruthy();
+    expect(inactiveCard.querySelector('.bg-zinc-400')).toBeTruthy();
+    expect(screen.getByText('Disconnected').className).toContain('text-zinc-500');
+    expect(screen.queryByText('Idle')).toBeNull();
+
+    view.rerender(<DashboardView {...props} sessions={[
+      disconnected,
+      session('completed task', { status: 'done' }),
+      session('working task', { status: 'working' }),
+      session('idle task', { status: 'idle' }),
+      session('waiting task', { status: 'needs_input' }),
+    ]} />);
+    expect(within(inactiveCard).getByText('3')).toBeTruthy();
+    expect(screen.getAllByText('Working').some((element) => element.className.includes('text-amber-400'))).toBe(true);
+    expect(screen.getByText('Idle').className).toContain('text-emerald-400');
+    expect(screen.getByText('Needs input').className).toContain('text-purple-300');
+  });
+
   it('retains ancestry under attention filtering and attributes cross-host children to their real host', () => {
     const root = session('root', { status: 'idle' });
     const child = session('child', { parentSessionId: 'root', serverId: 'remote', projectId: 'other', status: 'needs_input' });

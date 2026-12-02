@@ -11,6 +11,7 @@ import type {
 } from '@spawnea/domain';
 import {
   StatusBadge,
+  sessionStatusPresentation,
   shouldShowStatusBadge as checkShouldShowStatusBadge,
 } from './StatusBadge';
 import { OsIcon } from './OsIcon';
@@ -1439,6 +1440,10 @@ export function Sidebar({
     const server = getServer(denseDetailSession.serverId);
     const agent = getAgent(denseDetailSession.agentId);
     const displayPath = denseDetailSession.worktreePath || project?.rootPath || denseDetailSession.projectId;
+    const { status } = denseDetailSession;
+    const statusColor = status === 'working' || status === 'idle' || status === 'needs_input'
+      ? sessionStatusPresentation[status].icon
+      : 'text-zinc-500';
     return (
       <div
         data-testid={`session-dense-details-${denseDetailSession.id}`}
@@ -1452,7 +1457,7 @@ export function Sidebar({
           >
             {denseDetailSession.name || denseDetailSession.task}
           </span>
-          <span className="text-zinc-500 shrink-0">{denseDetailSession.status.replace('_', ' ')}</span>
+          <span className={`shrink-0 ${statusColor}`}>{status.replace('_', ' ')}</span>
         </div>
         <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9px] font-mono text-zinc-500">
           <span className="truncate" title={server?.name || denseDetailSession.serverId}>Host: {server?.name || denseDetailSession.serverId}</span>
@@ -1553,13 +1558,16 @@ export function Sidebar({
           {/* Status Indicator Dot */}
           <span
             data-testid={`session-compact-status-${session.id}`}
+            title={session.status === 'working' || session.status === 'needs_input' || session.status === 'idle'
+              ? sessionStatusPresentation[session.status].label
+              : undefined}
             className={`absolute top-1 right-1 w-2 h-2 rounded-full border border-[#161b22] ${
               session.status === 'working' || session.status === 'starting'
-                ? 'bg-amber-400 animate-pulse'
+                ? `${sessionStatusPresentation.working.dot} animate-pulse`
                 : session.status === 'needs_input'
-                ? `bg-purple-400 ${isAcknowledged || isSelected ? '' : 'animate-pulse'}`
+                ? `${sessionStatusPresentation.needs_input.dot} ${isAcknowledged || isSelected ? '' : 'animate-pulse'}`
                 : session.status === 'done' || session.status === 'idle'
-                ? 'bg-emerald-400'
+                ? sessionStatusPresentation.idle.dot
                 : session.status === 'error'
                 ? 'bg-rose-400'
                 : 'bg-zinc-500'

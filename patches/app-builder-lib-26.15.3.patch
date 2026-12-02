@@ -1,0 +1,13 @@
+diff --git a/out/targets/archive.js b/out/targets/archive.js
+index 7b9b6ee474a703bc77e13307c745ca686aef0d62..1d9f92d702aa5db67bf11386ba48a78b2d27f5b1 100644
+--- a/out/targets/archive.js
++++ b/out/targets/archive.js
+@@ -21,6 +21,8 @@ async function tar({ compression, format, outFile, dirToArchive, isMacApp, tempD
+     const tarArgs = {
+         file: tarFile,
+         portable: true,
++        // tar 8 warns on missing archive inputs unless strict mode is enabled.
++        strict: true,
+         cwd: dirToArchive,
+         prefix: path.basename(outFile, `.${format}`),
+     };
