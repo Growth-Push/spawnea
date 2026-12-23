@@ -69,7 +69,6 @@ export class ArtifactManager {
   private readonly maxPreviewBytes: number;
   private readonly sessionArtifactLocks = new Map<string, Promise<void>>();
   private cacheWriteQueue: Promise<void> = Promise.resolve();
-  private artifactTransferQueue: Promise<void> = Promise.resolve();
   private readonly cacheReconciliation: Promise<void>;
 
   constructor(options: ArtifactManagerOptions) {
@@ -1184,18 +1183,6 @@ export class ArtifactManager {
     await previous;
     try {
       await this.assertCacheCapacity(size);
-      return await operation();
-    } finally {
-      release();
-    }
-  }
-
-  private async withArtifactTransferSlot<T>(operation: () => Promise<T>): Promise<T> {
-    const previous = this.artifactTransferQueue;
-    let release!: () => void;
-    this.artifactTransferQueue = new Promise<void>((resolve) => { release = resolve; });
-    await previous;
-    try {
       return await operation();
     } finally {
       release();
